@@ -15,6 +15,8 @@ import { createError, type HttpError } from '@classytic/repo-core/errors';
 
 export const MEDIA_ERROR_CODES = {
   ASSET_IN_USE: 'media.in_use',
+  /** HTTP 500: the usage bridge left an asset unanswered, answered one twice, or has no `usageOf`. */
+  USAGE_UNANSWERED: 'media.usage.unanswered',
   // File policy (upload, presign, confirm, multipart completion)
   /** HTTP 415: the MIME type is outside `fileTypes.allowed`. */
   FILE_TYPE_NOT_ALLOWED: 'media.file.type_not_allowed',

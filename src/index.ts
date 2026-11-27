@@ -48,7 +48,10 @@ export type {
 } from './engine/engine-types.js';
 
 // ── Repository (API surface) ─────────────────────────────────
-export { MediaRepository, STALE_PENDING_MAX_AGE_MS } from './repositories/media.repository.js';
+export { MediaRepository, MEDIA_USAGE_MAX_IDS, STALE_PENDING_MAX_AGE_MS } from './repositories/media.repository.js';
+export type { MediaUsageOutcome } from './repositories/media.repository.js';
+export { MEDIA_USAGE_BRIDGE_BATCH } from './bridges/index.js';
+export type { MediaUsageAnswer, MediaUsageAsset, MediaUsageBridge } from './bridges/index.js';
 export type { MediaRepositoryDeps } from './repositories/media.repository.js';
 export { createMediaRepositories } from './repositories/create-repositories.js';
 export type { MediaRepositories, CreateRepositoriesDeps } from './repositories/create-repositories.js';

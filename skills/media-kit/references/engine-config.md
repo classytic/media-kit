@@ -61,7 +61,7 @@ Client-caused failures are repo-core `HttpError`s with codes from `MEDIA_ERROR_C
 | `scan` | `scan(buffer, mimeType, filename, ctx)` returns `{ verdict: 'clean' \| 'reject' \| 'quarantine', reason }`; reject is 422, quarantine stores the file with status `error` |
 | `cdn` | rewrite delivery URLs |
 | `transform` | named ops for `repo.applyTransforms(id, { ops })` (background removal, upscale) |
-| `usage` | `inUse(mediaId, urls, ctx)`; true blocks destructive verbs |
+| `usage` | `usageOf(assets, ctx)`: up to 100 `{ mediaId, urls }`, one `{ mediaId, inUse }` back for each; `inUse: true` blocks destructive verbs, an unanswered asset is refused (500 `media.usage.unanswered`) |
 
 ## Owner cleanup
 

@@ -19,3 +19,5 @@ export type {
   TransformOpContext,
 } from './transform.bridge.js';
 export type { MediaBridges } from './types.js';
+export type { MediaUsageAnswer, MediaUsageAsset, MediaUsageBridge } from './usage.bridge.js';
+export { MEDIA_USAGE_BRIDGE_BATCH } from './usage.bridge.js';

@@ -3,6 +3,24 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 adhering to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 3.16.0 — 2026-11-27
+
+### ⚠ Breaking - the usage bridge answers a batch
+
+`MediaUsageBridge.inUse(mediaId, urls, context)` is removed. The bridge is now `usageOf(assets, context)`: it takes up to `MEDIA_USAGE_BRIDGE_BATCH` (100) assets, each `{ mediaId, urls }`, and returns one `{ mediaId, inUse }` per asset. A host answers the whole batch in one query instead of one per asset.
+
+- **An incomplete answer is refused.** An asset left out, answered twice, or answered without a boolean throws 500 `media.usage.unanswered`; it is never read as "unused", because the caller's next step deletes bytes. `bind()` throws when `bridges.usage` has no `usageOf`.
+- **`repositories.media.usageOf(ids, ctx)`** returns one row per id asked, in order: `{ id, outcome: 'unused' | 'in_use' | 'missing' }`. One `$in` read and one bridge call per organization for every 100 ids; at most `MEDIA_USAGE_MAX_IDS` (1000) ids, a larger call throws. `assertUnused(id)` is `usageOf` with one id.
+- **`unusedCandidates`** checks its page with one bridge call (it asked once per row and re-read each row).
+- **`hardDeleteMany`** reads the rows and asks the bridge once per 100 ids, then deletes per asset. A refused asset's `failed` row carries `code: 'media.in_use'`; duplicate ids are processed once; more than 1000 ids throws.
+- Exports: `MediaUsageBridge`, `MediaUsageAsset`, `MediaUsageAnswer`, `MediaUsageOutcome`, `MEDIA_USAGE_BRIDGE_BATCH`, `MEDIA_USAGE_MAX_IDS`.
+
+Migration: implement `usageOf` in place of `inUse`; a host with no usage bridge changes nothing.
+
+### Peers
+
+Floors raised to the current releases: `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner` `>=3.1178.0`, `@google-cloud/storage` `>=9.0.0` (its breaking changes, the WHATWG `Headers` on `apiResponse`, `ApiError` leaving the root and the low-level request option names, touch nothing the GCS driver calls), `mongoose` `>=9.13.1`, `@classytic/mongokit` `>=3.46.0`, `@classytic/primitives` `>=0.38.0`.
+
 ## 3.15.0 — 2026-11-09
 
 ### ⚠ Changed - a leaner default index set (about 41% less insert time on a tenant-scoped engine)

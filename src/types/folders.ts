@@ -55,7 +55,8 @@ export interface FolderStats {
  */
 export interface BulkResult<T = string> {
   success: T[];
-  failed: Array<{ id: T; reason: string }>;
+  /** `code` is the typed error code when the item was refused by a rule (e.g. `media.in_use`), absent for a fault. */
+  failed: Array<{ id: T; reason: string; code?: string }>;
 }
 
 /**

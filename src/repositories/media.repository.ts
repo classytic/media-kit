@@ -47,6 +47,7 @@ import type { SharpModule, SharpInstanceSource } from '../processing/image.js';
 import type { EventTransport } from '@classytic/primitives/events';
 import type { ResolvedMediaConfig, MediaContext } from '../engine/engine-types.js';
 import type { MediaBridges } from '../bridges/types.js';
+import { MEDIA_USAGE_BRIDGE_BATCH, MEDIA_USAGE_MAX_IDS, type MediaUsageAsset } from '../bridges/usage.bridge.js';
 import type { TransformOpOutput } from '../bridges/transform.bridge.js';
 import type { OperationDeps } from '../operations/types.js';
 import type { DriverRegistry } from '../providers/driver-registry.js';
@@ -119,6 +120,14 @@ export interface MediaRepositoryDeps {
 }
 
 // ── Repository Class ─────────────────────────────────────────
+
+export { MEDIA_USAGE_MAX_IDS };
+
+/** One asset's usage: `missing` when no row carries the id in the caller's scope. */
+export interface MediaUsageOutcome {
+  id: string;
+  outcome: 'unused' | 'in_use' | 'missing';
+}
 
 export class MediaRepository extends Repository<IMediaDocument> {
   public readonly storageBudget?: StorageBudget;
@@ -878,17 +887,11 @@ export class MediaRepository extends Repository<IMediaDocument> {
     return purgeDetachedMedia(this, before, ctx);
   }
 
+  /** `usageOf` with one id: throws 409 `media.in_use` while a record still cites the asset. No usage bridge, no check. */
   async assertUnused(id: string, ctx?: MediaContext): Promise<void> {
     if (!this.bridges.usage) return;
-    const media = await this.getById(id, { ...ctx, includeDeleted: true });
-    if (!media) return;
-    const urls = [media.url, ...(media.variants ?? []).map((variant) => variant.url)];
-    if (
-      await this.bridges.usage.inUse(id, urls, {
-        ...ctx,
-        ...(media.organizationId ? { organizationId: media.organizationId } : {}),
-      })
-    ) {
+    const [row] = await this.usageOf([id], ctx);
+    if (row?.outcome === 'in_use') {
       throw mediaError(
         409,
         MEDIA_ERROR_CODES.ASSET_IN_USE,
@@ -897,10 +900,108 @@ export class MediaRepository extends Repository<IMediaDocument> {
     }
   }
 
+  /**
+   * Whether each asset is still referenced: one row per id asked, in the order asked. One `$in` read
+   * and one bridge call per organization for every `MEDIA_USAGE_BRIDGE_BATCH` ids; at most
+   * `MEDIA_USAGE_MAX_IDS` ids per call. Pinned by `tests/integration/usage-batch.test.ts`.
+   */
+  async usageOf(ids: readonly string[], ctx?: MediaContext): Promise<MediaUsageOutcome[]> {
+    if (!this.bridges.usage) throw new Error('Media usage checks require a usage bridge.');
+    if (ids.length > MEDIA_USAGE_MAX_IDS) {
+      throw new Error(`usageOf takes at most ${MEDIA_USAGE_MAX_IDS} ids per call; got ${ids.length}.`);
+    }
+    if (new Set(ids).size !== ids.length) throw new Error('usageOf was asked about the same id twice.');
+    const chunks: string[][] = [];
+    for (let at = 0; at < ids.length; at += MEDIA_USAGE_BRIDGE_BATCH) {
+      chunks.push(ids.slice(at, at + MEDIA_USAGE_BRIDGE_BATCH));
+    }
+    const verdicts = new Map<string, boolean>();
+    for (const chunk of chunks) {
+      const rows = await this._rowsByIds(chunk, ctx);
+      for (const [id, inUse] of await this._usageOfRows(rows, ctx)) verdicts.set(id, inUse);
+    }
+    return ids.map((id) => {
+      const inUse = verdicts.get(id);
+      return { id, outcome: inUse === undefined ? 'missing' : inUse ? 'in_use' : 'unused' };
+    });
+  }
+
+  /** @internal The rows behind `ids` (soft-deleted included), in one read; at most one bridge batch. */
+  async _rowsByIds(ids: readonly string[], ctx?: MediaContext): Promise<IMediaDocument[]> {
+    if (ids.length === 0) return [];
+    return this.findAll({ _id: { $in: [...ids] } }, { ...ctx, includeDeleted: true, limit: ids.length } as Record<
+      string,
+      unknown
+    >);
+  }
+
+  /**
+   * @internal Ask the usage bridge about rows already read: one call per organization the rows
+   * belong to. The answer must name every row exactly once; anything else is refused, never read
+   * as "unused" (the caller's next step deletes bytes).
+   */
+  async _usageOfRows(rows: readonly IMediaDocument[], ctx?: MediaContext): Promise<Map<string, boolean>> {
+    const usage = this.bridges.usage;
+    if (!usage) throw new Error('Media usage checks require a usage bridge.');
+    if (typeof usage.usageOf !== 'function') {
+      throw mediaError(
+        500,
+        MEDIA_ERROR_CODES.USAGE_UNANSWERED,
+        'The usage bridge has no usageOf(assets, context); the single-asset inUse() is not read.',
+      );
+    }
+    if (rows.length > MEDIA_USAGE_BRIDGE_BATCH) {
+      throw new Error(`A usage question carries at most ${MEDIA_USAGE_BRIDGE_BATCH} assets.`);
+    }
+    const byOrganization = new Map<string, { organizationId: unknown; assets: MediaUsageAsset[] }>();
+    for (const media of rows) {
+      const key = media.organizationId ? String(media.organizationId) : '';
+      const group = byOrganization.get(key) ?? { organizationId: media.organizationId, assets: [] };
+      group.assets.push({
+        mediaId: String(media._id),
+        urls: [media.url, ...(media.variants ?? []).map((variant) => variant.url)],
+      });
+      byOrganization.set(key, group);
+    }
+    const verdicts = new Map<string, boolean>();
+    const answered = await Promise.all(
+      [...byOrganization.values()].map(async ({ organizationId, assets }) => ({
+        assets,
+        answers: await usage.usageOf(assets, {
+          ...ctx,
+          ...(organizationId ? { organizationId: organizationId as NonNullable<MediaContext['organizationId']> } : {}),
+        }),
+      })),
+    );
+    for (const { assets, answers } of answered) {
+      const asked = new Set(assets.map((asset) => asset.mediaId));
+      const list = Array.isArray(answers) ? answers : [];
+      for (const answer of list) {
+        if (!asked.delete(answer?.mediaId) || typeof answer.inUse !== 'boolean') {
+          throw mediaError(
+            500,
+            MEDIA_ERROR_CODES.USAGE_UNANSWERED,
+            `The usage bridge answered for ${String(answer?.mediaId)} without being asked, twice, or without a boolean.`,
+          );
+        }
+        verdicts.set(answer.mediaId, answer.inUse);
+      }
+      if (asked.size > 0) {
+        throw mediaError(
+          500,
+          MEDIA_ERROR_CODES.USAGE_UNANSWERED,
+          `The usage bridge gave no answer for ${asked.size} asset(s): ${[...asked].join(', ')}.`,
+          { mediaIds: [...asked] },
+        );
+      }
+    }
+    return verdicts;
+  }
+
   async unusedCandidates(input: { before: Date; limit: number; after?: string }, ctx: MediaContext) {
     if (!this.bridges.usage) throw new Error('Unused-media discovery requires a usage bridge.');
-    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)
-      throw new Error('Candidate page size must be between 1 and 100.');
+    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > MEDIA_USAGE_BRIDGE_BATCH)
+      throw new Error(`Candidate page size must be between 1 and ${MEDIA_USAGE_BRIDGE_BATCH}.`);
     const rows = await this.findAll(
       {
         status: 'ready',
@@ -910,17 +1011,10 @@ export class MediaRepository extends Repository<IMediaDocument> {
       { ...ctx, sort: { _id: 1 }, limit: input.limit + 1 },
     );
     const page = rows.slice(0, input.limit);
-    const candidates = [];
-    for (const media of page) {
-      try {
-        await this.assertUnused(String(media._id), ctx);
-        candidates.push(media);
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'media.in_use')) throw error;
-      }
-    }
+    // The page was just read: one usage question for all of it.
+    const verdicts = await this._usageOfRows(page, ctx);
     return {
-      data: candidates,
+      data: page.filter((media) => verdicts.get(String(media._id)) === false),
       next: rows.length > input.limit && page.length ? String(page[page.length - 1]!._id) : null,
     };
   }

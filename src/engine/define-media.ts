@@ -170,6 +170,12 @@ export function defineMedia(shape: MediaShape = {}): MediaBlueprint {
 
       // Resolve bridges (frozen, passed through to repo).
       const bridges = Object.freeze({ ...(runtime.bridges ?? {}) });
+      // A usage bridge without the batch method would leave every delete unprotected at call time.
+      if (bridges.usage && typeof bridges.usage.usageOf !== 'function') {
+        throw new Error(
+          '[media-kit] bridges.usage must implement usageOf(assets, context); the single-asset inUse(mediaId, urls, context) is not read',
+        );
+      }
 
       const repositories = createMediaRepositories(models, {
         ...(runtime.storageBudget ? { storageBudget: runtime.storageBudget } : {}),

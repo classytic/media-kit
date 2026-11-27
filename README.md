@@ -12,7 +12,7 @@ npm install @classytic/media-kit @classytic/mongokit mongoose zod
 
 Optional peers — install what you use: `sharp`, `@aws-sdk/client-s3`, `@google-cloud/storage`, `mime-types`.
 
-Requires Node ≥22, Mongoose ≥9.4.1, Zod ≥4.0.0.
+Requires Node ≥22, Mongoose ≥9.13.1, Zod ≥4.6.7.
 
 ### Storage providers
 
@@ -453,8 +453,9 @@ require external storage reconciliation. Never expire confirmed product images
 with a blanket bucket age rule.
 
 Use `scheduleCleanupByUrls()` to mark detached images and `purgeDetachedMedia()`
-after the grace period. Configure `bridges.usage.inUse` to protect catalog and
-historical references. `hardDelete()` uses the same reference guard.
+after the grace period. Configure `bridges.usage.usageOf(assets, ctx)` to protect catalog and
+historical references: it answers a batch of `{ mediaId, urls }` with one `{ mediaId, inUse }` each.
+`hardDelete()` and `hardDeleteMany()` use the same reference guard; `usageOf(ids)` reads it.
 
 Since 3.5.0 the soft-delete Mongo TTL index is opt-in (`softDelete.ttlIndex: true`)
 because Mongo TTL deletion fires without hooks and orphans the storage blob — see

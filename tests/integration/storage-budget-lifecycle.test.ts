@@ -24,7 +24,7 @@ describe.skipIf(!uri)('quota-managed media lifecycle', () => {
       schemaOptions: { collection }, processing: { enabled: false },
       folders: { keyPrefix: 'brihot/store/test', defaultFolder: 'products' },
       fileTypes: { allowed: ['image/webp'], maxSize: 100, verifyContent: false },
-    }).bind(db.connection, { driver, storageBudget: budget, bridges: { usage: { inUse: async () => referenced } } });
+    }).bind(db.connection, { driver, storageBudget: budget, bridges: { usage: { usageOf: async (assets) => assets.map(({ mediaId }) => ({ mediaId, inUse: referenced })) } } });
     await engine.syncIndexes();
   });
   afterAll(async () => {

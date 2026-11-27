@@ -14,6 +14,8 @@ import type { MediaContext } from '../../engine/engine-types.js';
 import { MEDIA_EVENTS } from '../../events/event-constants.js';
 import { createMediaEvent } from '../../events/helpers.js';
 import { isExternalMedia } from '../../utils/external.js';
+import { MEDIA_USAGE_BRIDGE_BATCH, MEDIA_USAGE_MAX_IDS } from '../../bridges/usage.bridge.js';
+import { MEDIA_ERROR_CODES } from '../../errors.js';
 import type { MediaRepository } from '../media.repository.js';
 
 /**
@@ -59,6 +61,12 @@ export async function hardDeleteVerb(repo: MediaRepository, id: string, ctx?: Me
   const media = await repo.getById(id, { ...ctx, includeDeleted: true, throwOnNotFound: false });
   if (!media) return false;
   await repo.assertUnused(id, ctx);
+  return removeLoadedMedia(repo, media, ctx);
+}
+
+/** Remove one asset already read and already cleared by the usage check: tombstone, storage, row, event. */
+async function removeLoadedMedia(repo: MediaRepository, media: IMediaDocument, ctx?: MediaContext): Promise<boolean> {
+  const id = String(media._id);
 
   // Two-phase tombstone: claim `status: 'deleting'` BEFORE any storage delete.
   // If the process crashes mid-delete, what's left is a visible tombstone —
@@ -151,14 +159,41 @@ export async function hardDeleteManyVerb(
 ): Promise<BulkResult> {
   assertNoExternalSession(ctx, 'hardDeleteMany');
   const result: BulkResult = { success: [], failed: [] };
+  if (ids.length > MEDIA_USAGE_MAX_IDS) {
+    throw createError(400, `hardDeleteMany takes at most ${MEDIA_USAGE_MAX_IDS} ids per call; got ${ids.length}.`);
+  }
+
+  // The rows and their usage are read once per `MEDIA_USAGE_BRIDGE_BATCH` ids, never once per id;
+  // storage deletion stays per asset (each owns its tombstone).
+  const unique = [...new Set(ids)];
+  const rows = new Map<string, IMediaDocument>();
+  const inUse = new Set<string>();
+  for (let at = 0; at < unique.length; at += MEDIA_USAGE_BRIDGE_BATCH) {
+    const chunk = await repo._rowsByIds(unique.slice(at, at + MEDIA_USAGE_BRIDGE_BATCH), ctx);
+    for (const media of chunk) rows.set(String(media._id), media);
+    if (!repo.bridges.usage) continue;
+    for (const [id, used] of await repo._usageOfRows(chunk, ctx)) if (used) inUse.add(id);
+  }
 
   await Promise.allSettled(
-    ids.map((id) =>
+    unique.map((id) =>
       repo.uploadSemaphore.run(async () => {
+        const media = rows.get(id);
+        if (!media) {
+          result.failed.push({ id, reason: 'Not found', code: MEDIA_ERROR_CODES.ASSET_NOT_FOUND });
+          return;
+        }
+        if (inUse.has(id)) {
+          result.failed.push({
+            id,
+            reason: 'Media is still referenced by a catalog or historical record.',
+            code: MEDIA_ERROR_CODES.ASSET_IN_USE,
+          });
+          return;
+        }
         try {
-          const deleted = await repo.hardDelete(id, ctx);
-          if (deleted) result.success.push(id);
-          else result.failed.push({ id, reason: 'Not found' });
+          await removeLoadedMedia(repo, media, ctx);
+          result.success.push(id);
         } catch (err) {
           result.failed.push({ id, reason: (err as Error).message });
         }
