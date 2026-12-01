@@ -18,11 +18,18 @@ export interface FileTypesConfig {
   /** Max file size in bytes */
   maxSize?: number;
   /**
-   * Strict-profile content verification (default: false). When enabled,
-   * `validateFile()` sniffs the buffer's magic bytes and REJECTS a dangerous
-   * declared/detected mismatch — e.g. a file declared `image/png` whose bytes
-   * are actually HTML or SVG (a stored-XSS vector). Off by default; the
-   * declared-MIME check always runs regardless.
+   * Per-purpose policy, keyed by the content type an upload resolves to (its explicit
+   * `contentType`, else `folders.contentTypeMap` from its folder: `product`, `avatar`, ...).
+   * A stated `allowed` / `maxSize` replaces the engine-wide value for that purpose; an omitted
+   * one falls back to it. Each may only narrow the engine-wide value (`defineMedia` refuses a wider one).
+   */
+  byContentType?: Record<string, FilePolicyOverride>;
+  /**
+   * Content verification by magic bytes (default: false). When enabled the bytes must confirm
+   * the declared type: a declared signed format (PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP, PDF)
+   * whose bytes are not that format is refused, and so is HTML or SVG declared as an inert
+   * image/video/audio type. A type with no fixed signature (text, SVG, office) is checked for
+   * active content only. Off by default; the declared-MIME check always runs.
    *
    * Applies to every write path. Buffered upload / URL import sniff the buffer in
    * hand. Bytes the API never saw (presigned `confirmUpload`, multipart completion,
@@ -32,6 +39,14 @@ export interface FileTypesConfig {
    * is still read only up to the head (the stream is destroyed after 4 KB).
    */
   verifyContent?: boolean;
+}
+
+/** One purpose's override of the engine-wide file policy. */
+export interface FilePolicyOverride {
+  /** Allowed MIME types for this purpose. */
+  allowed?: string[];
+  /** Max file size in bytes for this purpose. */
+  maxSize?: number;
 }
 
 /**

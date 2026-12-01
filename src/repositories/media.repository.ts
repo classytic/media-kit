@@ -809,8 +809,13 @@ export class MediaRepository extends Repository<IMediaDocument> {
   // DOMAIN VERBS — Utilities
   // ============================================================
 
-  validateFile(buffer: Buffer, filename: string, mimeType: string): void {
-    validateFileHelper({ config: this.mediaConfig }, buffer, filename, mimeType);
+  validateFile(
+    buffer: Buffer,
+    filename: string,
+    mimeType: string,
+    target?: { folder?: string | undefined; contentType?: string | undefined },
+  ): void {
+    validateFileHelper({ config: this.mediaConfig }, buffer, filename, mimeType, target);
   }
 
   getContentType(folder: string): string {

@@ -3,6 +3,13 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 adhering to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 3.17.0 — 2026-11-30
+
+### Changed - `verifyContent` checks that the bytes ARE the declared format; per-purpose file policy
+
+- **`fileTypes.verifyContent: true` now refuses a declared signed format whose bytes are not that format** (PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP, PDF): a text file declared `image/png` was stored as an image because an unrecognised sniff passed. It still refuses HTML/SVG declared as an inert type; types without a fixed signature (text, SVG, office) keep only that check. Every path: buffered upload, URL import, presigned confirm, multipart completion, derivative PUTs (415 `media.file.content_mismatch`; the stored object is deleted). AVIF and HEIC are told apart from MP4 by their `ftyp` brands. Consumer action: a client that labels a JPEG `image/png` is now refused; send the real type.
+- **`fileTypes.byContentType: { [purpose]: { allowed?, maxSize? } }`**: the upload's purpose (explicit `contentType`, else the folder's `folders.contentTypeMap` entry) picks its type list and size cap on every write path (`media.file.type_not_allowed` 415, `media.file.too_large` 413). A purpose may only narrow the engine-wide `allowed` and `maxSize`; a wider list or cap, or an empty list, refuses `defineMedia`. `initiateMultipartUpload` now applies the MIME gate before opening a session, and derivative presigns use the primary's folder. New type export `FilePolicyOverride`. Tests: `tests/integration/file-policy-by-purpose.test.ts`, `tests/unit/content-sniff.test.ts`.
+
 ## 3.16.0 — 2026-11-27
 
 ### ⚠ Breaking - the usage bridge answers a batch

@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { isAllowedMimeType } from '../utils/mime.js';
 
 /**
  * Tenant config schema — mirrors the canonical `TenantConfig` from
@@ -33,12 +34,41 @@ export const softDeleteSchema = z.object({
   ttlIndex: z.boolean().optional().default(false),
 });
 
-export const fileTypesSchema = z.object({
-  allowed: z.array(z.string()).min(1),
+/** One purpose's override; an empty `allowed` is refused (it would mean "any" to the matcher). */
+const filePolicyOverrideSchema = z.strictObject({
+  allowed: z.array(z.string()).min(1).optional(),
   maxSize: z.number().int().min(1).optional(),
-  /** Without this key the parse stripped it and `verifyContent` never reached the engine. */
-  verifyContent: z.boolean().optional(),
 });
+
+export const fileTypesSchema = z
+  .object({
+    allowed: z.array(z.string()).min(1),
+    maxSize: z.number().int().min(1).optional(),
+    /** Without this key the parse stripped it and `verifyContent` never reached the engine. */
+    verifyContent: z.boolean().optional(),
+    byContentType: z.record(z.string(), filePolicyOverrideSchema).optional(),
+  })
+  .superRefine((value, ctx) => {
+    // A purpose narrows the engine-wide policy; a type or a cap it adds would widen it silently.
+    for (const [purpose, policy] of Object.entries(value.byContentType ?? {})) {
+      if (policy.maxSize !== undefined && value.maxSize !== undefined && policy.maxSize > value.maxSize) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['byContentType', purpose, 'maxSize'],
+          message: `${policy.maxSize} exceeds fileTypes.maxSize (${value.maxSize}); a purpose may only narrow it`,
+        });
+      }
+      for (const type of policy.allowed ?? []) {
+        if (!isAllowedMimeType(type, value.allowed)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['byContentType', purpose, 'allowed'],
+            message: `'${type}' is not in fileTypes.allowed; a purpose may only narrow the engine-wide list`,
+          });
+        }
+      }
+    }
+  });
 
 export const folderSchema = z.object({
   keyPrefix: z.string().optional(),

@@ -21,6 +21,8 @@ export type SniffedKind =
   | 'zip' // also docx/xlsx/etc. (OOXML) + many container formats
   | 'gzip'
   | 'mp4'
+  | 'avif'
+  | 'heic'
   | 'webm'
   | 'ogg'
   | 'mp3'
@@ -47,6 +49,19 @@ function leadingText(buf: Buffer, max = 512): string {
     .toLowerCase();
 }
 
+const AVIF_BRANDS = new Set(['avif', 'avis']);
+const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis']);
+
+/** An ISO-BMFF file (`ftyp` box): AVIF or HEIC by its major or a compatible brand, else MP4-family. */
+function isoBrandKind(buf: Buffer): SniffedKind {
+  const boxEnd = Math.min(buf.length, buf.readUInt32BE(0) || buf.length);
+  const brands = [buf.toString('latin1', 8, 12)];
+  for (let at = 16; at + 4 <= boxEnd; at += 4) brands.push(buf.toString('latin1', at, at + 4));
+  if (brands.some((b) => AVIF_BRANDS.has(b))) return 'avif';
+  if (brands.some((b) => HEIC_BRANDS.has(b))) return 'heic';
+  return 'mp4';
+}
+
 /** Detect the coarse content kind from magic bytes. Pure, allocation-light. */
 export function sniffContentKind(buf: Buffer): SniffedKind {
   if (buf.length === 0) return 'unknown';
@@ -64,7 +79,7 @@ export function sniffContentKind(buf: Buffer): SniffedKind {
     if (startsWith(buf, [0x57, 0x45, 0x42, 0x50], 8)) return 'webp';
     if (startsWith(buf, [0x57, 0x41, 0x56, 0x45], 8)) return 'wav';
   }
-  if (startsWith(buf, [0x66, 0x74, 0x79, 0x70], 4)) return 'mp4'; // ....ftyp
+  if (startsWith(buf, [0x66, 0x74, 0x79, 0x70], 4)) return isoBrandKind(buf); // ....ftyp
   if (startsWith(buf, [0x1a, 0x45, 0xdf, 0xa3])) return 'webm'; // EBML (webm/mkv)
   if (startsWith(buf, [0x4f, 0x67, 0x67, 0x53])) return 'ogg';
   if (startsWith(buf, [0x49, 0x44, 0x33]) || startsWith(buf, [0xff, 0xfb])) return 'mp3';
@@ -115,4 +130,43 @@ export function detectDangerousMismatch(buf: Buffer, declaredMime: string): stri
     return `declared 'image/svg+xml' but content is HTML, not SVG`;
   }
   return null;
+}
+
+/**
+ * Declared types whose bytes always carry a signature: a file declaring one of these must sniff
+ * as it. Types without a fixed signature (text, CSV, SVG, office XML) are not listed and keep
+ * only the active-content check.
+ */
+const SIGNED_TYPES: Readonly<Record<string, SniffedKind>> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpeg',
+  'image/jpg': 'jpeg',
+  'image/pjpeg': 'jpeg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+  'image/heic': 'heic',
+  'image/heif': 'heic',
+  'image/bmp': 'bmp',
+  'application/pdf': 'pdf',
+};
+
+/**
+ * The `verifyContent` rule: refuse active content wearing an inert type
+ * ({@link detectDangerousMismatch}), and refuse a declared signed type (PNG, JPEG, WebP, AVIF,
+ * PDF, ...) whose bytes are not that format, so a text file named `.png` is not stored as an
+ * image. `null` when the bytes confirm the declaration or the type has no signature to check.
+ * Pinned by `tests/unit/content-sniff.test.ts`.
+ */
+export function detectContentMismatch(buf: Buffer, declaredMime: string): string | null {
+  const dangerous = detectDangerousMismatch(buf, declaredMime);
+  if (dangerous) return dangerous;
+  const declared = declaredMime.toLowerCase().split(';')[0]?.trim() ?? '';
+  const expected = SIGNED_TYPES[declared];
+  if (!expected) return null;
+  const kind = sniffContentKind(buf);
+  if (kind === expected) return null;
+  return kind === 'unknown'
+    ? `declared '${declared}' but the content is not a ${expected.toUpperCase()} file`
+    : `declared '${declared}' but the content is ${kind.toUpperCase()}`;
 }

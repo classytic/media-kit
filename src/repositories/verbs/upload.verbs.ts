@@ -48,8 +48,11 @@ export async function uploadVerb(
   assertBudgetedDirectOnly(repo);
   const { buffer, filename, mimeType } = input;
 
-  // Validate
-  validateFileHelper({ config: repo.mediaConfig }, buffer, filename, mimeType);
+  // Validate against the policy of the upload's purpose (its folder, or explicit contentType).
+  validateFileHelper({ config: repo.mediaConfig }, buffer, filename, mimeType, {
+    folder: input.folder,
+    contentType: input.contentType,
+  });
 
   // Scan (if bridge provided) — reject / quarantine per verdict.
   // 'quarantine' is handled after upload — we allow write but mark status: 'error'.
@@ -228,7 +231,10 @@ export async function replaceVerb(
 
   // Process new file through the upload pipeline
   const { buffer, filename, mimeType } = input;
-  validateFileHelper({ config: repo.mediaConfig }, buffer, filename, mimeType);
+  validateFileHelper({ config: repo.mediaConfig }, buffer, filename, mimeType, {
+    folder: input.folder || existing.folder,
+    contentType: input.contentType,
+  });
 
   const hashAlgorithm = repo.mediaConfig.deduplication?.algorithm || 'sha256';
   const hash = computeFileHash(buffer, hashAlgorithm);

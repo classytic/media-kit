@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { sniffContentKind, detectDangerousMismatch } from '../../src/utils/content-sniff';
+import { sniffContentKind, detectContentMismatch, detectDangerousMismatch } from '../../src/utils/content-sniff';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]);
@@ -61,5 +61,55 @@ describe('detectDangerousMismatch', () => {
 
   it('does not reject content it cannot recognize', () => {
     expect(detectDangerousMismatch(Buffer.from([0, 1, 2, 3, 4]), 'image/png')).toBeNull();
+  });
+});
+
+describe('detectContentMismatch (bytes must confirm a signed declared type)', () => {
+  const TEXT = Buffer.from('just some notes, not an image\n');
+  const ftyp = (major: string, ...compat: string[]) => {
+    const size = 16 + compat.length * 4;
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(size, 0);
+    head.write('ftyp', 4, 'latin1');
+    return Buffer.concat([
+      head,
+      Buffer.from(major, 'latin1'),
+      Buffer.alloc(4),
+      ...compat.map((b) => Buffer.from(b, 'latin1')),
+    ]);
+  };
+
+  it('refuses a text file declared as an image or a PDF', () => {
+    for (const declared of ['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'application/pdf']) {
+      expect(detectContentMismatch(TEXT, declared), declared).toMatch(/not a .* file/);
+    }
+  });
+
+  it('refuses one image format declared as another', () => {
+    expect(detectContentMismatch(JPEG, 'image/png')).toMatch(/content is JPEG/);
+    expect(detectContentMismatch(PNG, 'image/webp')).toMatch(/content is PNG/);
+  });
+
+  it('accepts bytes that confirm the declaration, aliases and parameters included', () => {
+    expect(detectContentMismatch(PNG, 'image/png')).toBeNull();
+    expect(detectContentMismatch(JPEG, 'image/jpg')).toBeNull();
+    expect(detectContentMismatch(JPEG, 'IMAGE/JPEG; charset=binary')).toBeNull();
+    expect(detectContentMismatch(WEBP, 'image/webp')).toBeNull();
+    expect(detectContentMismatch(PDF, 'application/pdf')).toBeNull();
+    expect(detectContentMismatch(ftyp('avif', 'mif1', 'miaf'), 'image/avif')).toBeNull();
+    expect(detectContentMismatch(ftyp('mif1', 'avif'), 'image/avif')).toBeNull();
+  });
+
+  it('tells AVIF and HEIC from MP4 by the ftyp brands', () => {
+    expect(sniffContentKind(ftyp('avif'))).toBe('avif');
+    expect(sniffContentKind(ftyp('heic', 'mif1'))).toBe('heic');
+    expect(sniffContentKind(ftyp('isom', 'mp41'))).toBe('mp4');
+    expect(detectContentMismatch(ftyp('isom'), 'image/avif')).toMatch(/content is MP4/);
+  });
+
+  it('keeps only the active-content check for a type with no signature', () => {
+    expect(detectContentMismatch(TEXT, 'text/plain')).toBeNull();
+    expect(detectContentMismatch(TEXT, 'text/csv')).toBeNull();
+    expect(detectContentMismatch(HTML, 'image/png')).toMatch(/stored-XSS/);
   });
 });

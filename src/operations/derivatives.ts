@@ -32,7 +32,13 @@ import type { OperationContext } from '../types/uploads.js';
 import type { PresignedUploadResult } from '../types/storage.js';
 import type { OperationDeps } from './types.js';
 import { enforcePresignPolicy } from './presigned.js';
-import { assertStoredContentMatches, assertGeneratedKeyShape, tenantKeySegment, requireTenant } from './helpers.js';
+import {
+  assertStoredContentMatches,
+  assertGeneratedKeyShape,
+  resolveUploadFolder,
+  tenantKeySegment,
+  requireTenant,
+} from './helpers.js';
 import { createError } from '@classytic/repo-core/errors';
 
 /** One size the client intends to produce and upload. */
@@ -144,9 +150,11 @@ export async function signDerivativeUploads(
   }
   if (input.derivatives.length === 0) return [];
 
+  // A derivative is held to the policy of the folder its primary was minted in.
+  const folder = resolveUploadFolder(assertGeneratedKeyShape(input.primaryKey), deps.config.folders?.keyPrefix);
   const seen = new Set<string>();
   for (const d of input.derivatives) {
-    enforcePresignPolicy(deps, d.contentType, d.size);
+    enforcePresignPolicy(deps, d.contentType, d.size, folder);
     const safe = sanitizeDerivativeName(d.name);
     // Two derivatives resolving to one name would presign two writers to a
     // single key; last-writer-wins would decide which pixels the variant holds.

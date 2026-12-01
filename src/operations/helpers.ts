@@ -13,7 +13,7 @@ import type { RewriteResult } from '../types/folders.js';
 import type { LegacyProgressEventName } from './event-types.js';
 import { isAllowedMimeType } from '../utils/mime';
 import { isExternalMedia } from '../utils/external';
-import { detectDangerousMismatch } from '../utils/content-sniff';
+import { detectContentMismatch } from '../utils/content-sniff';
 import { normalizeFolderPath } from '../utils/folders';
 import { MEDIA_ERROR_CODES, mediaError } from '../errors.js';
 
@@ -292,10 +292,51 @@ export function generateTitle(filename: string): string {
   return name.replace(/[-_]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** The type list and size cap one upload is held to. */
+export interface FilePolicy {
+  allowed: string[];
+  maxSize?: number;
+}
+
 /**
- * Validate file buffer, filename, and MIME type against config rules.
+ * The file policy for an upload's PURPOSE: `fileTypes.byContentType[purpose]` where it states a
+ * value, else the engine-wide `fileTypes`. The purpose is the upload's explicit `contentType`,
+ * else the one `folders.contentTypeMap` resolves from its folder. Every write path (buffered
+ * upload, presign, confirm, multipart, derivatives) resolves through here.
  */
-export function validateFile(deps: ConfigOnlyDeps, buffer: Buffer, filename: string, mimeType: string): void {
+export function resolveFilePolicy(deps: ConfigOnlyDeps, folder: string | undefined, contentType?: string): FilePolicy {
+  const fileTypes = deps.config.fileTypes || ({} as Partial<NonNullable<typeof deps.config.fileTypes>>);
+  const purpose =
+    contentType || getContentType(deps, normalizeFolderPath(folder || deps.config.folders?.defaultFolder || 'general'));
+  const specific = fileTypes.byContentType?.[purpose];
+  const maxSize = specific?.maxSize ?? fileTypes.maxSize;
+  return {
+    allowed: [...(specific?.allowed ?? fileTypes.allowed ?? [])],
+    ...(maxSize !== undefined ? { maxSize } : {}),
+  };
+}
+
+/** The MIME and size gate of a policy; `size` is a declared or stored byte count. */
+export function enforceFilePolicy(policy: FilePolicy, mimeType: string, size?: number): void {
+  if (policy.allowed.length > 0 && !isAllowedMimeType(mimeType, policy.allowed)) {
+    throw fileTypeNotAllowed(mimeType, policy.allowed);
+  }
+  if (policy.maxSize && size && size > policy.maxSize) {
+    throw fileTooLarge(policy.maxSize);
+  }
+}
+
+/**
+ * Validate a buffered upload: not empty, the purpose's MIME list and size cap, and with
+ * `verifyContent` the bytes must confirm the declared type (`detectContentMismatch`).
+ */
+export function validateFile(
+  deps: ConfigOnlyDeps,
+  buffer: Buffer,
+  filename: string,
+  mimeType: string,
+  target: { folder?: string | undefined; contentType?: string | undefined } = {},
+): void {
   if (!buffer || buffer.length === 0) {
     throw mediaError(
       400,
@@ -304,21 +345,11 @@ export function validateFile(deps: ConfigOnlyDeps, buffer: Buffer, filename: str
     );
   }
 
-  const { allowed = [], maxSize, verifyContent } = deps.config.fileTypes || {};
+  enforceFilePolicy(resolveFilePolicy(deps, target.folder, target.contentType), mimeType, buffer.length);
 
-  if (allowed.length > 0 && !isAllowedMimeType(mimeType, allowed)) {
-    throw fileTypeNotAllowed(mimeType, allowed);
-  }
-
-  if (maxSize && buffer.length > maxSize) {
-    throw fileTooLarge(maxSize);
-  }
-
-  // Strict profile: the declared MIME can lie (it comes from the client on
-  // both direct upload and URL import). Reject content that sniffs as active
-  // HTML/SVG while declaring an inert binary type — the stored-XSS shape.
-  if (verifyContent) {
-    const mismatch = detectDangerousMismatch(buffer, mimeType);
+  // The declared MIME is the client's word on both direct upload and URL import.
+  if (deps.config.fileTypes?.verifyContent) {
+    const mismatch = detectContentMismatch(buffer, mimeType);
     if (mismatch) {
       throw mediaError(
         415,
@@ -359,7 +390,7 @@ export async function readStoredHead(driver: StorageDriver, key: string, bytes =
 /**
  * `fileTypes.verifyContent` for bytes the API never saw (presigned confirm, multipart
  * completion, derivative PUTs): sniff the stored head against every declared type and, on a
- * dangerous mismatch (HTML/SVG labelled as an inert image/video/audio type), delete the object
+ * mismatch (`detectContentMismatch`: active content, or bytes that are not the declared format), delete the object
  * and refuse with 415 `media.file.content_mismatch`. The same rule `validateFile` applies to a
  * buffered upload. No-op when `verifyContent` is off.
  */
@@ -371,7 +402,7 @@ export async function assertStoredContentMatches(
   if (!deps.config?.fileTypes?.verifyContent) return;
   const head = await readStoredHead(deps.driver, key);
   for (const declared of new Set(declaredTypes.filter((t): t is string => !!t))) {
-    const mismatch = detectDangerousMismatch(head, declared);
+    const mismatch = detectContentMismatch(head, declared);
     if (!mismatch) continue;
     // Never registered (the key-ownership guard ran first): the bytes are the caller's
     // unconfirmed write, and leaving them would keep the payload one stat away from use.

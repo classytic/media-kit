@@ -197,6 +197,7 @@ export type {
 // ── Types — Configuration sub-interfaces ────────────────────
 export type {
   FileTypesConfig,
+  FilePolicyOverride,
   FolderConfig,
   DeduplicationConfig,
   SoftDeleteConfig,

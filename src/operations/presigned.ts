@@ -47,9 +47,10 @@ import {
   tenantKeySegment,
   deleteKeysBestEffort,
   deriveAspectRatio,
-  fileTypeNotAllowed,
   fileTooLarge,
   assertStoredContentMatches,
+  enforceFilePolicy,
+  resolveFilePolicy,
 } from './helpers';
 import { MEDIA_ERROR_CODES, mediaError } from '../errors.js';
 import { processImage } from './process-image';
@@ -57,21 +58,13 @@ import { resolveVisibility } from '../utils/visibility';
 import { toStoredVariants } from './derivatives.js';
 
 /**
- * Enforce the engine's upload policy (allowed MIME types + max size) before
+ * Enforce the upload policy of the target folder's purpose (allowed MIME types + max size) before
  * signing. Presigned URLs bypass upload()'s buffer checks entirely, so the
  * policy must gate at signing time; `size` is the client-declared size and
  * is re-checked from storage at confirm time.
  */
-export function enforcePresignPolicy(deps: OperationDeps, contentType: string, size?: number): void {
-  const { allowed = [], maxSize } = deps.config.fileTypes || {};
-
-  if (allowed.length > 0 && !isAllowedMimeType(contentType, allowed)) {
-    throw fileTypeNotAllowed(contentType, allowed);
-  }
-
-  if (maxSize && size && size > maxSize) {
-    throw fileTooLarge(maxSize);
-  }
+export function enforcePresignPolicy(deps: OperationDeps, contentType: string, size?: number, folder?: string): void {
+  enforceFilePolicy(resolveFilePolicy(deps, folder), contentType, size);
 }
 
 /**
@@ -226,7 +219,7 @@ export async function getSignedUploadUrl(
   }
 
   // Same MIME/size gate as upload() — reject before signing anything
-  enforcePresignPolicy(deps, contentType, options.size);
+  enforcePresignPolicy(deps, contentType, options.size, options.folder);
 
   const organizationId = requireTenant(deps, context);
   const folder = normalizeFolderPath(options.folder || deps.config.folders?.defaultFolder || 'uploads');
@@ -288,23 +281,17 @@ export async function confirmUpload(
   await deps.events.emit('before:confirmUpload', eventCtx);
 
   try {
-    // Enforce the same file policy as upload() — MIME type + size checks
-    const { allowed = [], maxSize } = deps.config.fileTypes || {};
-
-    if (allowed.length > 0 && !isAllowedMimeType(input.mimeType, allowed)) {
-      throw fileTypeNotAllowed(input.mimeType, allowed);
-    }
-
-    if (maxSize && input.size > maxSize) {
-      throw fileTooLarge(maxSize);
-    }
-
     // Never trust the client-submitted key. It must have exactly the shape
     // getSignedUploadUrl()'s generateScopedKey() produced (folder prefix +
     // optional tenant segment + random basename) — anything else (traversal,
     // URLs, hand-crafted paths) is rejected before any storage call.
     const keyShape = assertGeneratedKeyShape(input.key);
     const folder = resolveUploadFolder(keyShape, deps.config.folders?.keyPrefix, input.folder);
+
+    // The same file policy as upload(), for the folder the key was minted in.
+    const policy = resolveFilePolicy(deps, folder);
+    const { allowed, maxSize } = policy;
+    enforceFilePolicy(policy, input.mimeType, input.size);
 
     // Tenant binding: the key must have been minted FOR this caller's scope.
     // Closes the leaked-unconfirmed-key hole — knowing another tenant's key
@@ -771,6 +758,8 @@ export async function initiateMultipartUpload(
 ): Promise<MultipartUploadSession> {
   assertBudgetedDirectOnly(deps.repository);
   const organizationId = requireTenant(deps, context);
+  // The same MIME gate as every other path, before a session is opened (size is unknown yet).
+  enforcePresignPolicy(deps, input.contentType, undefined, input.folder);
 
   if (!deps.driver.createMultipartUpload) {
     // Fall back to GCS resumable if available
@@ -881,17 +870,6 @@ export async function completeMultipartUpload(
   });
 
   try {
-    // Enforce the same file policy as upload()/confirmUpload() — MIME type + size checks
-    const { allowed = [], maxSize } = deps.config.fileTypes || {};
-
-    if (allowed.length > 0 && !isAllowedMimeType(input.mimeType, allowed)) {
-      throw fileTypeNotAllowed(input.mimeType, allowed);
-    }
-
-    if (maxSize && input.size > maxSize) {
-      throw fileTooLarge(maxSize);
-    }
-
     // Same key defenses as confirmUpload(): the client-submitted key must
     // have the minted shape, be bound to this caller's tenant scope, and not
     // already belong to a media record. Storage additionally binds key ↔
@@ -899,6 +877,11 @@ export async function completeMultipartUpload(
     // checks are what keep it trustworthy.
     const keyShape = assertGeneratedKeyShape(input.key);
     const folder = resolveUploadFolder(keyShape, deps.config.folders?.keyPrefix, input.folder);
+
+    // The same file policy as upload()/confirmUpload(), for the key's folder.
+    const policy = resolveFilePolicy(deps, folder);
+    const { maxSize } = policy;
+    enforceFilePolicy(policy, input.mimeType, input.size);
     assertTenantBinding(keyShape.tenantSegment, organizationId);
     if (await deps.repository.isKeyRegistered(input.key)) throw keyInUse(input.key);
 
@@ -1132,7 +1115,7 @@ export async function generateBatchPutUrls(
 
   // Same MIME/size gate as upload() — reject the whole batch before signing
   for (const file of input.files) {
-    enforcePresignPolicy(deps, file.contentType, file.size);
+    enforcePresignPolicy(deps, file.contentType, file.size, input.folder);
   }
 
   const organizationId = requireTenant(deps, context);
