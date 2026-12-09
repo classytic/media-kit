@@ -52,7 +52,7 @@ const engine = await defineMedia({
   visibility: { default: 'private' },
   signing: { secret: process.env.MEDIA_SIGNING_SECRET!, servePath: '/media/content', defaultTtl: 3600 },
 }).bind(mongoose.connection, {
-  driver: new GCSProvider({ bucket, credentials, makePublic: false }),
+  driver: new GCSProvider({ bucket }),   // ADC; off GCP pass authClient
   eventTransport,   // optional; default is an in-process bus
 });
 const media = engine.repositories.media;
@@ -84,7 +84,7 @@ const link = await media.getSignedAssetUrl(id, { expiresIn: 3600 }, ctx);   // r
 
 - Tenancy is ON by default (`organizationId`, string, optional); pass `tenant: false` for none.
 - Verbs take a context `{ userId, organizationId }` last; pass it on BOTH presign and confirm (keys are tenant-bound, a leaked key cannot be claimed cross-tenant).
-- `GCSProvider` defaults `makePublic: true`; set `false` for private media. Signed URLs need service-account `credentials` or `keyFilename`.
+- GCS auth, best first: ADC, `authClient` or `storage`, a key file. Objects are private unless `makePublic: true` (a refused grant deletes the object) or a bucket IAM grant.
 - `confirmUpload` rejects hand-made keys (400) and keys already in a record (403), and derives `url` itself. `hashStrategy` defaults to `skip`: dedup by hash needs `sha256`.
 - `LocalProvider` presign is off unless `presign.enabled: true`; mount its receiver (`acceptSignedUpload`) only outside production.
 - `existsByHash` is tenant-scoped on purpose; pass `expectedSize`; put the endpoint behind auth.

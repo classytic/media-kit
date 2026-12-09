@@ -26,6 +26,11 @@ export interface RetryOptions {
   isRetryable?: (error: Error) => boolean;
   /** Optional callback on retry attempt */
   onRetry?: (error: Error, attempt: number, delay: number) => void;
+  /**
+   * `'partial'` (default): the exponential delay plus 0-30%. `'full'`: a random delay between 0 and the
+   * exponential delay, so many callers failing together spread out instead of retrying in step.
+   */
+  jitter?: 'partial' | 'full';
 }
 
 /** Node syscall error codes that indicate a transient network failure. */
@@ -127,6 +132,7 @@ export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions =
     backoffMultiplier = 2,
     isRetryable = isRetryableError,
     onRetry,
+    jitter: jitterMode = 'partial',
   } = options;
 
   let lastError: Error | undefined;
@@ -145,7 +151,10 @@ export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions =
       // Calculate delay with exponential backoff + jitter
       const exponentialDelay = baseDelay * backoffMultiplier ** attempt;
       const jitter = Math.random() * 0.3 * exponentialDelay; // 0-30% jitter
-      const delay = Math.min(exponentialDelay + jitter, maxDelay);
+      const delay =
+        jitterMode === 'full'
+          ? Math.random() * Math.min(exponentialDelay, maxDelay)
+          : Math.min(exponentialDelay + jitter, maxDelay);
 
       // Notify callback if provided
       if (onRetry) {

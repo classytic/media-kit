@@ -288,3 +288,19 @@ describe('processImage — swallow-fallback cleans up its own writes', () => {
     expect(driver.size).toBe(0);
   });
 });
+
+describe('processImage — a per-upload size list', () => {
+  it("makes this upload's sizes in place of the engine's, and none for an empty list", async () => {
+    const driver = new SelectiveFailDriver();
+    const deps = makeDeps(driver, PROCESSING, new StubImageAdapter());
+    const folder = await processImage(deps, {
+      buffer: PNG, filename: 'dish.png', mimeType: 'image/png', targetFolder: 'menu',
+      sizes: [{ name: 'thumbnail', width: 320 }, { name: 'medium', width: 960 }],
+    });
+    expect(folder.variants.map((v) => v.name)).toEqual(['__original', 'thumbnail', 'medium']);
+    const none = await processImage(deps, { buffer: PNG, filename: 'qr.png', mimeType: 'image/png', targetFolder: 'qr', sizes: [] });
+    expect(none.variants.map((v) => v.name)).toEqual(['__original']);
+    const engine = await processImage(deps, { buffer: PNG, filename: 'a.png', mimeType: 'image/png', targetFolder: 'uploads' });
+    expect(engine.variants.map((v) => v.name)).toEqual(['__original', 'thumb', 'large']);
+  });
+});

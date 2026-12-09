@@ -12,6 +12,8 @@ import type { RewriteResult } from '../../types/folders.js';
 import type { ImportOptions, RegisterExternalInput } from '../../types/config.js';
 import type { MediaContext } from '../../engine/engine-types.js';
 import { MEDIA_EVENTS } from '../../events/event-constants.js';
+import { probeUrlContentType } from '../../operations/url-import.js';
+import { MEDIA_ERROR_CODES, mediaError } from '../../errors.js';
 import { createMediaEvent } from '../../events/helpers.js';
 import { resolveVisibility } from '../../utils/visibility.js';
 import { normalizeFolderPath } from '../../utils/folders.js';
@@ -183,6 +185,17 @@ export async function registerExternalVerb(
 ): Promise<IMediaDocument> {
   const url = assertExternalUrl(input.url);
   assertExternalOriginAllowed(url, repo.mediaConfig.external?.allowedOrigins);
+  let checkedMimeType: string | undefined;
+  if (input.verify) {
+    const probe = repo.mediaConfig.external?.probe ?? probeUrlContentType;
+    const { mimeType } = await probe(url.href, input.verify.timeoutMs);
+    const accept = input.verify.accept.toLowerCase();
+    const accepted = accept.endsWith('/*') ? mimeType.startsWith(accept.slice(0, -1)) : mimeType === accept;
+    if (!accepted) {
+      throw mediaError(400, MEDIA_ERROR_CODES.EXTERNAL_NOT_ACCEPTED, `The link is ${mimeType}, not ${input.verify.accept}`, { mimeType });
+    }
+    checkedMimeType = mimeType;
+  }
 
   const targetFolder = normalizeFolderPath(input.folder || repo.mediaConfig.folders?.defaultFolder || 'general');
   // Same precedence as uploads: explicit > byFolder rule > config default > 'public'.
@@ -199,7 +212,7 @@ export async function registerExternalVerb(
       filename,
       originalFilename: filename,
       title: input.title || generateTitle(filename),
-      mimeType: input.mimeType ?? 'application/octet-stream',
+      mimeType: checkedMimeType ?? input.mimeType ?? 'application/octet-stream',
       size: input.size ?? 0,
       url: input.url,
       key,

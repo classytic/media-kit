@@ -142,6 +142,8 @@ interface S3ProviderConfig {
   bucket: string;
   /** AWS region (required) */
   region: string;
+  /** A ready S3Client, used as given (not with credentials / forcePathStyle) */
+  client?: S3Client;
   /** AWS credentials */
   credentials?: {
     accessKeyId: string;
@@ -151,7 +153,7 @@ interface S3ProviderConfig {
   endpoint?: string;
   /** Custom public URL (CDN) */
   publicUrl?: string;
-  /** Canned ACL for uploaded files */
+  /** Canned ACL for uploaded files (default: none, private) */
   acl?: 'private' | 'public-read' | 'authenticated-read';
   /** Force path-style URLs (required for some S3-compatible services) */
   forcePathStyle?: boolean;
@@ -161,11 +163,12 @@ interface S3ProviderConfig {
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `bucket` | `string` | Yes | S3 bucket name |
-| `region` | `string` | Yes | AWS region |
+| `region` | `string` | Yes | AWS region (also forms public URLs) |
+| `client` | `S3Client` | No | A ready client (custom credential provider, web identity), used as given. With `credentials` or `forcePathStyle` it throws `media.storage.config_invalid` |
 | `credentials` | `object` | No | AWS access key credentials. Falls back to default AWS credential chain if omitted. |
 | `endpoint` | `string` | No | Custom endpoint for S3-compatible services |
 | `publicUrl` | `string` | No | Custom CDN URL prefix for public URLs |
-| `acl` | `string` | No | Canned ACL applied to uploaded files |
+| `acl` | `string` | No | Canned ACL applied to uploaded files. Unset: no ACL, objects are private unless a bucket policy says otherwise. `public-read` is sent with the write itself, so a bucket that refuses ACLs refuses the write and leaves no object |
 | `forcePathStyle` | `boolean` | No | Use path-style URLs (`endpoint/bucket/key` instead of `bucket.endpoint/key`) |
 
 ### Features
@@ -248,48 +251,71 @@ new GCSProvider(config: GCSProviderConfig)
 ```
 
 ### Config
-
 ```typescript
 interface GCSProviderConfig {
   /** GCS bucket name (required) */
   bucket: string;
-  /** Google Cloud project ID */
+  /** Project for the client the provider builds */
   projectId?: string;
-  /** Path to service account key file */
+  /** Injected auth: impersonation, Workload Identity Federation, downscoped */
+  authClient?: AuthClient | GoogleAuth;
+  /** A ready Storage client, used as given */
+  storage?: Storage;
+  /** GCS-compatible endpoint (emulator) for the client the provider builds */
+  apiEndpoint?: string;
+  /** Service account key file (last resort) */
   keyFilename?: string;
-  /** Service account credentials object */
+  /** Inline service account key (last resort) */
   credentials?: {
     client_email: string;
     private_key: string;
   };
   /** Custom public URL (CDN) */
   publicUrl?: string;
-  /** Make files publicly accessible (default: true) */
+  /** Grant allUsers read on writes and copies (default: false) */
   makePublic?: boolean;
-  /** Retry configuration */
+  /** Retry configuration (also bounds each resumable request) */
   retry?: RetryOptions;
+  /** Stream bodies: resumable session (default: 'auto') */
+  resumable?: boolean | 'auto';
+  /** 'auto' resumes above this many bytes or at unknown size (default: 8 MiB) */
+  resumableThreshold?: number;
+  /** Bytes per resumable request, a 256 KiB multiple (default: 32 MiB) */
+  resumableChunkSize?: number;
 }
 ```
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `bucket` | `string` | Yes | GCS bucket name |
-| `projectId` | `string` | No | Google Cloud project ID |
-| `keyFilename` | `string` | No | Path to service account JSON key file |
-| `credentials` | `object` | No | Inline service account credentials |
+| `projectId` | `string` | No | Project for the client the provider builds |
+| `authClient` | `AuthClient \| GoogleAuth` | No | Injected auth; the provider builds a `Storage` around it and nothing else |
+| `storage` | `Storage` | No | A ready client, used as given |
+| `apiEndpoint` | `string` | No | GCS-compatible endpoint (emulator) |
+| `keyFilename` | `string` | No | Service account JSON key file (last resort) |
+| `credentials` | `object` | No | Inline service account key (last resort) |
 | `publicUrl` | `string` | No | Custom CDN URL prefix |
-| `makePublic` | `boolean` | No | Make uploaded files publicly accessible (default: `true`) |
+| `makePublic` | `boolean` | No | Grant `allUsers` read on every write and copy (default: `false`) |
 | `retry` | `RetryOptions` | No | Override retry behavior for transient failures |
+| `resumable` | `boolean \| 'auto'` | No | Stream bodies through a resumable session (default: `'auto'`) |
+| `resumableThreshold` | `number` | No | Bytes above which `'auto'` resumes (default: 8 MiB) |
+| `resumableChunkSize` | `number` | No | Bytes per resumable request, a 256 KiB multiple (default: 32 MiB) |
+
+`resumableChunkSize`: Each chunk waits for its response before the next is sent, and each upload holds one chunk in memory, so N concurrent resumable uploads hold up to N x `resumableChunkSize`. Bigger chunks cost memory and gain throughput on high-latency links; smaller chunks resend less after a failure. Example, a 64 MB stream from Dhaka to us-central1: 8 MiB chunks gave 2.0 MB/s, 32 MiB gave 4.2 MB/s, one simple request gave 3.6 MB/s; a 133 MB upload took 69 s at 8 MiB and 33 s at 32 MiB.
+
+`authClient`, `storage` and `keyFilename` / `credentials` exclude each other, and `storage` excludes `projectId` / `apiEndpoint`: a mix throws `media.storage.config_invalid` at construction.
+
+`write(key, data, contentType, options?)` also takes `GCSWriteOptions`: `size` (a stream's length, when known), `onProgress(bytes)` (bytes the server accepted; for a resumable session, committed bytes), `resumable` (per write), and `resume: { uri, offset }` (continue the session a failed write reported through `resumeStateOf(err)`). `acl: 'private'` is never made public; `acl: 'public-read'` is.
 
 ### Features
 
 - Automatic retry with exponential backoff on transient failures
 - Lazy SDK initialization
 - Accepts both Buffer and ReadableStream in `write()`
-- Stream pipeline for ReadableStream writes
+- Stream writes through a resumable session: a lost connection resumes from the session's committed offset with the bytes still held, the source is never rewound, and the stored MD5 is checked
 - Byte-range reads for partial content
 - Async generator `list()` for memory-efficient file listing
-- Automatic `makePublic()` on uploaded files (configurable)
+- Private objects by default; with `makePublic: true` a refused grant deletes the object and fails the write (`media.storage.public_refused`)
 
 ### Example
 
@@ -297,22 +323,14 @@ interface GCSProviderConfig {
 import { createMedia } from '@classytic/media-kit';
 import { GCSProvider } from '@classytic/media-kit/providers/gcs';
 
-// Using service account key file
-const gcs = new GCSProvider({
-  bucket: 'my-uploads',
-  projectId: 'my-project',
-  keyFilename: './service-account.json',
-});
+// The runtime identity (Cloud Run, GCE, GKE Workload Identity): no key material
+const gcs = new GCSProvider({ bucket: 'my-uploads', publicUrl: 'https://cdn.example.com' });
 
-// Using inline credentials
-const gcs = new GCSProvider({
-  bucket: 'my-uploads',
-  credentials: {
-    client_email: process.env.GCS_CLIENT_EMAIL!,
-    private_key: process.env.GCS_PRIVATE_KEY!,
-  },
-  publicUrl: 'https://cdn.example.com',
-});
+// Keyless elsewhere: an impersonated or federated auth client
+const impersonated = new GCSProvider({ bucket: 'my-uploads', projectId: 'my-project', authClient });
+
+// Last resort: a key file
+const keyed = new GCSProvider({ bucket: 'my-uploads', keyFilename: './service-account.json' });
 
 const media = createMedia({ driver: gcs });
 ```

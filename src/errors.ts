@@ -57,6 +57,7 @@ export const MEDIA_ERROR_CODES = {
   EXTERNAL_NO_BYTES: 'media.external.no_bytes',
   EXTERNAL_INVALID_URL: 'media.external.invalid_url',
   EXTERNAL_ORIGIN_NOT_ALLOWED: 'media.external.origin_not_allowed',
+  EXTERNAL_NOT_ACCEPTED: 'media.external.not_accepted',
   TX_EXTERNAL_SESSION_UNSUPPORTED: 'media.tx.external_session_unsupported',
 
   // Scan bridge
@@ -77,6 +78,27 @@ export const MEDIA_ERROR_CODES = {
   SIGNING_NOT_CONFIGURED: 'media.signing.not_configured',
   CONTEXT_TOO_LARGE: 'media.context.too_large',
   CONTEXT_EXTERNAL: 'media.context.external',
+
+  // Declared variants (a folder's sizes)
+  /** HTTP 503: an upload names sizes to make and no image processor is available, so it would be stored without them. */
+  VARIANTS_UNAVAILABLE: 'media.variants.unavailable',
+  /** HTTP 422: client-made variants miss a declared name, add an undeclared one, or fail its size or format. */
+  VARIANTS_MISMATCH: 'media.variants.mismatch',
+
+  // Storage providers
+  /** HTTP 500: a provider config that is ambiguous or invalid (thrown at construction). */
+  STORAGE_CONFIG_INVALID: 'media.storage.config_invalid',
+  /** HTTP 500: a write asked for public read and the bucket refused it; the object was deleted. */
+  STORAGE_PUBLIC_REFUSED: 'media.storage.public_refused',
+  /** HTTP 503: a resumable upload stopped before the end; `resumeStateOf(err)` says where it can continue. */
+  STORAGE_UPLOAD_INTERRUPTED: 'media.storage.upload_interrupted',
+  /** HTTP 502: the stored object's checksum differs from the bytes sent; the object was deleted. */
+  STORAGE_INTEGRITY_MISMATCH: 'media.storage.integrity_mismatch',
+  /**
+   * HTTP 503: storage did not answer (network failure, timeout, 408/429/5xx) after the bounded retries, or the
+   * driver's circuit breaker is open after repeated failures. `retryAfter` (seconds) is set on the error.
+   */
+  STORAGE_UNAVAILABLE: 'media.storage.unavailable',
 
   // Serve route (AssetTransform)
   SERVE_FORBIDDEN: 'media.serve.forbidden',

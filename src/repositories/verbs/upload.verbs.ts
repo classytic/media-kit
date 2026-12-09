@@ -25,6 +25,10 @@ import { normalizeFolderPath } from '../../utils/folders.js';
 import { isExternalMedia } from '../../utils/external.js';
 import { generateAltText, generateAltTextWithOptions } from '../../utils/alt-text.js';
 import { processImage } from '../../operations/process-image.js';
+import { assertDeclaredVariants } from '../../operations/declared-variants.js';
+import { failureMarker } from '../../operations/failed-uploads.js';
+import { derivativeKey, derivativeExtension } from '../../operations/derivatives.js';
+import { readImageSize } from '../../processing/image-size.js';
 import {
   deleteKeysBestEffort,
   deriveAspectRatio,
@@ -105,7 +109,12 @@ export async function uploadVerb(
       {
         status: 'error',
         errorMessage: `Quarantined: ${scanQuarantine.reason ?? 'manual review required'}`,
-        metadata: { ...media.metadata, scanMetadata: scanQuarantine.metadata ?? {} },
+        // Marked as quarantined, so the failed-upload sweep keeps it for review.
+        metadata: {
+          ...media.metadata,
+          scanMetadata: scanQuarantine.metadata ?? {},
+          quarantine: { reason: scanQuarantine.reason ?? 'manual review required', at: new Date() },
+        },
       },
       { session: ctx?.session, organizationId: ctx?.organizationId },
     );
@@ -270,6 +279,7 @@ export async function replaceVerb(
     format: input.format,
     maxWidth: input.maxWidth,
     maxHeight: input.maxHeight,
+    ...(input.sizes !== undefined ? { sizes: input.sizes } : {}),
     onWrite: (key) => {
       newlyWrittenKeys.push(key);
     },
@@ -404,6 +414,25 @@ async function performUpload(
     }
   }
 
+  // Client-made variants are checked before anything is stored: an undeclared, missing or mis-sized one refuses the upload.
+  const clientVariants = input.clientVariants ?? [];
+  const measured =
+    clientVariants.length > 0
+      ? assertDeclaredVariants(
+          input.declaredVariants?.length
+            ? input.declaredVariants
+            : (() => {
+                throw mediaError(
+                  422,
+                  MEDIA_ERROR_CODES.VARIANTS_MISMATCH,
+                  '[media] this folder declares no variants; client-made variants are refused.',
+                );
+              })(),
+          clientVariants.map((v) => ({ name: v.name, mimeType: v.mimeType, head: v.buffer })),
+          readImageSize(buffer),
+        )
+      : undefined;
+
   const targetFolder = normalizeFolderPath(folder || repo.mediaConfig.folders?.defaultFolder || 'general');
   const finalTitle = input.title || generateTitle(filename);
   let key = generateKey(filename, targetFolder, repo.mediaConfig.folders?.keyPrefix);
@@ -507,6 +536,8 @@ async function performUpload(
       format: input.format,
       maxWidth: input.maxWidth,
       maxHeight: input.maxHeight,
+      // The client made the folder's sizes: the server makes none (not even the engine's defaults).
+      ...(measured ? { sizes: [] } : input.sizes !== undefined ? { sizes: input.sizes } : {}),
       onWrite: (writtenKey) => {
         writtenKeys.push(writtenKey);
       },
@@ -520,6 +551,23 @@ async function performUpload(
     // Step 3: Write to storage via the resolved provider
     const writeResult = await driver.write(key, processed.finalBuffer, processed.finalMimeType, writeOptions);
     mainWriteKey = writeResult.key;
+
+    // The client's variants land beside the primary, keyed from it, with the sizes measured from their bytes.
+    for (const variant of clientVariants) {
+      const variantKey = derivativeKey(writeResult.key, variant.name, derivativeExtension(variant.mimeType));
+      const written = await driver.write(variantKey, variant.buffer, variant.mimeType, writeOptions);
+      writtenKeys.push(written.key);
+      const size = measured?.get(variant.name);
+      variants.push({
+        name: variant.name,
+        key: written.key,
+        url: written.url,
+        filename: written.key.split('/').pop() ?? written.key,
+        mimeType: variant.mimeType,
+        size: written.size,
+        ...(size ? { width: size.width, height: size.height } : {}),
+      });
+    }
 
     // Step 4: processing → ready. State transition + payload write
     // in one atomic CAS — partial-failure can't leave a record
@@ -577,7 +625,8 @@ async function performUpload(
       await assertAndClaim(MEDIA_MACHINE, repo, mediaId, {
         from: MEDIA_MACHINE.validSources('error'),
         to: 'error',
-        patch: { errorMessage: (error as Error).message },
+        // Marked as a failure, so the failed-upload sweep purges it after the retention.
+        patch: { errorMessage: (error as Error).message, ...failureMarker((error as Error).message) },
         options: updateOpts,
       });
     } catch {

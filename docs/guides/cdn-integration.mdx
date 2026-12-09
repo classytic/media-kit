@@ -64,9 +64,11 @@ import { GCSProvider } from '@classytic/media-kit/providers/gcs';
 
 const provider = new GCSProvider({
   bucket: 'my-uploads',
-  keyFilename: './service-account.json',
   // CDN URL
   publicUrl: 'https://cdn.example.com',
+  // Objects are private by default. Either grant allUsers objectViewer on the
+  // bucket (uniform access), or make each object public:
+  makePublic: true,
 });
 ```
 

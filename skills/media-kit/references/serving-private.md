@@ -56,8 +56,8 @@ The URL is validated (absolute http or https, optional `external.allowedOrigins`
 
 | Provider | Notes |
 |---|---|
-| `GCSProvider({ bucket, projectId, credentials \| keyFilename, makePublic, publicUrl, retry })` | `makePublic` defaults to true; V4 signed URLs need service-account credentials; resumable uploads; `getSignedReadUrl` pins response type and disposition |
-| `S3Provider({ bucket, region, credentials, endpoint, publicUrl, acl, forcePathStyle })` | R2: `endpoint` of the account, `region: 'auto'`, `forcePathStyle: true`, no `acl` |
+| `GCSProvider({ bucket, projectId, authClient \| storage \| keyFilename \| credentials, makePublic, publicUrl, retry, resumable })` | keyless first (ADC, then `authClient`); private unless `makePublic: true`; V4 signed URLs need an identity that can sign (a key, or `signBlob` on the service account); stream writes resume from the committed offset; `resumableChunkSize` (default 32 MiB) is held in memory per upload (N concurrent uploads hold N x chunk): bigger is faster on high-latency links (64 MB from Dhaka to us-central1: 2.0 MB/s at 8 MiB, 4.2 MB/s at 32 MiB), smaller resends less after a failure; `getSignedReadUrl` pins response type and disposition |
+| `S3Provider({ bucket, region, client \| credentials, endpoint, publicUrl, acl, forcePathStyle })` | no ACL by default (private); R2: `endpoint` of the account, `region: 'auto'`, `forcePathStyle: true`, no `acl` |
 | `LocalProvider({ basePath, baseUrl, presign })` | development and tests |
 | `CloudflareImagesProvider`, `CloudinaryProvider`, `ImageKitProvider`, `ImgbbProvider` | managed image hosts; presign semantics differ per provider |
 | `StorageRouter({ drivers, routes: [{ prefix, driver }], default })` | per-prefix backends; rows remember their provider via `resolveDriver(doc)` |

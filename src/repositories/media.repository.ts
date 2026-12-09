@@ -877,6 +877,15 @@ export class MediaRepository extends Repository<IMediaDocument> {
     return (await this.Model.exists({ $or: [{ key }, { 'variants.key': key }] }).maxTimeMS(5000)) !== null;
   }
 
+  /** Stuck `processing` rows to `error`, failure rows and unconfirmed objects past the retention purged; quarantine kept. */
+  async sweepFailedUploads(
+    options: import('../operations/failed-uploads.js').FailedUploadSweepOptions,
+    ctx?: MediaContext,
+  ) {
+    const { sweepFailedUploads } = await import('../operations/failed-uploads.js');
+    return sweepFailedUploads(this, options, ctx);
+  }
+
   async purgeAbandonedUploads(limit = 100) {
     const { purgeAbandonedUploads } = await import('../operations/abandoned-uploads.js');
     return purgeAbandonedUploads(this, limit);

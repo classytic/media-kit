@@ -8,14 +8,11 @@
  * ```ts
  * import { S3Provider } from '@classytic/media-kit/providers/s3';
  *
- * const s3 = new S3Provider({
- *   bucket: 'my-bucket',
- *   region: 'us-east-1',
- *   credentials: {
- *     accessKeyId: process.env.AWS_ACCESS_KEY_ID,
- *     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
- *   },
- * });
+ * // The SDK's default credential chain (instance role, web identity, SSO, env): no keys in config.
+ * const s3 = new S3Provider({ bucket: 'my-bucket', region: 'us-east-1' });
+ *
+ * // A client you built (custom credential provider, R2 endpoint): used as given.
+ * const r2 = new S3Provider({ bucket: 'backups', region: 'auto', endpoint, client: new S3Client({ ... }) });
  * ```
  */
 
@@ -30,6 +27,7 @@ import type {
   CompletedPart,
   SignedReadOptions,
 } from '../types/storage.js';
+import { MEDIA_ERROR_CODES, mediaError } from '../errors.js';
 import { withRetry, type RetryOptions } from '../utils/retry';
 
 export type { StorageDriver, StorageWriteOptions, WriteResult, FileStat } from '../types/storage.js';
@@ -42,7 +40,13 @@ export interface S3ProviderConfig {
   bucket: string;
   /** AWS region */
   region: string;
-  /** AWS credentials */
+  /**
+   * A ready client (web identity, SSO, a custom credential provider), used as given: the provider
+   * builds none. Not with `credentials` or `forcePathStyle`, which configure a client it builds;
+   * `region` and `endpoint` still form public URLs.
+   */
+  client?: S3Client;
+  /** Static keys. Omit to use the SDK's default credential chain (instance role, web identity, env). */
   credentials?: {
     accessKeyId: string;
     secretAccessKey: string;
@@ -51,7 +55,11 @@ export interface S3ProviderConfig {
   endpoint?: string;
   /** Custom public URL (CDN) */
   publicUrl?: string;
-  /** ACL for uploaded files */
+  /**
+   * ACL for uploaded files. Unset (default): no ACL, objects are private unless a bucket policy says
+   * otherwise. `'public-read'` is set in the same request as the write, so a bucket that refuses
+   * ACLs refuses the write and no object is left.
+   */
   acl?: 'private' | 'public-read' | 'authenticated-read';
   /** Force path style (for S3-compatible services) */
   forcePathStyle?: boolean;
@@ -69,6 +77,19 @@ export class S3Provider implements StorageDriver {
   private initError: Error | null = null;
 
   constructor(config: S3ProviderConfig) {
+    if (config.client) {
+      for (const field of ['credentials', 'forcePathStyle'] as const) {
+        if (config[field] !== undefined) {
+          throw mediaError(
+            500,
+            MEDIA_ERROR_CODES.STORAGE_CONFIG_INVALID,
+            `S3Provider: ${field} configures a client the provider builds; set it on the client you pass`,
+          );
+        }
+      }
+      this.client = config.client;
+      this.sdkAvailable = true;
+    }
     this.config = {
       acl: undefined,
       ...config,

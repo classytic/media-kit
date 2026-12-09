@@ -1,3 +1,5 @@
+import type { SizeVariant } from './processing.js';
+import type { DeclaredVariant } from '../operations/declared-variants.js';
 /** Upload, presign, folder, and bulk-operation contracts. */
 
 import type { Types } from 'mongoose';
@@ -60,6 +62,21 @@ export interface UploadInput {
   format?: 'webp' | 'jpeg' | 'png' | 'avif' | 'original';
   /** Override max width for this upload */
   maxWidth?: number;
+  /**
+   * The size variants this upload makes, in place of the engine's `processing.sizes` (a folder's declared
+   * variants). Absent: the engine's. Empty: none.
+   */
+  sizes?: SizeVariant[];
+  /**
+   * The sizes this upload's folder declares, by longest edge. Client-made variants (`clientVariants`) must match
+   * them exactly; never trusted without them.
+   */
+  declaredVariants?: readonly DeclaredVariant[];
+  /**
+   * Variants the client made from the same decode as the primary. Each is checked against `declaredVariants` from
+   * its own bytes (name, longest edge, format) and stored beside the primary; the server then makes no sizes itself.
+   */
+  clientVariants?: ReadonlyArray<{ name: string; buffer: Buffer; mimeType: string }>;
   /** Override max height for this upload */
   maxHeight?: number;
   /** Provider name to use for this upload. Defaults to engine's defaultProvider. */
@@ -128,6 +145,12 @@ export interface ConfirmUploadInput {
   etag?: string;
   /** Run post-upload processing (ThumbHash, dominant color, variants). Default: false */
   process?: boolean;
+  /**
+   * The sizes the key's folder declares: given, `variants` must match them exactly, each checked from its stored
+   * bytes (name, longest edge, format), and a confirm without them is refused; an empty list refuses any variant.
+   * A function receives the folder, and `undefined` from it leaves the variants unchecked.
+   */
+  declaredVariants?: readonly DeclaredVariant[] | ((folder: string) => readonly DeclaredVariant[] | undefined);
   /** Expiry timestamp for the confirmed asset. Eligible for purgeExpired() cleanup. */
   expiresAt?: Date;
   /**

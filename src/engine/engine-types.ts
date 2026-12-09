@@ -248,6 +248,12 @@ export interface MediaEngine {
    */
   readonly resolveDriver: (media: IMediaDocument) => StorageDriver;
 
+  /**
+   * Whether the server can make images itself (resize, re-encode, size variants): an `imageAdapter`, or `sharp` once
+   * it loaded. `false` when processing is off or sharp is missing; then an upload that states sizes is refused.
+   */
+  readonly imageProcessing: () => Promise<boolean>;
+
   /** Bridges passed in config (frozen). */
   readonly bridges: Readonly<MediaBridges>;
 

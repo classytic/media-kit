@@ -40,11 +40,10 @@ npm install @google-cloud/storage
 ```typescript
 import { GCSProvider } from '@classytic/media-kit/providers/gcs';
 
-const driver = new GCSProvider({
-  bucket: 'my-bucket',
-  projectId: 'my-project',
-  keyFilename: './service-account.json',
-});
+// Cloud Run / GCE / GKE: the attached service account (ADC), no key material.
+// Elsewhere pass an `authClient` (impersonation, Workload Identity Federation);
+// a key file is the last resort. Objects are private unless `makePublic: true`.
+const driver = new GCSProvider({ bucket: 'my-bucket' });
 ```
 
 ## Step 3: Initialize Media Kit

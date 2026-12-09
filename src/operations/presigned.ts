@@ -56,6 +56,8 @@ import { MEDIA_ERROR_CODES, mediaError } from '../errors.js';
 import { processImage } from './process-image';
 import { resolveVisibility } from '../utils/visibility';
 import { toStoredVariants } from './derivatives.js';
+import { assertDeclaredVariants, readStoredHead } from './declared-variants.js';
+import { readImageSize } from '../processing/image-size.js';
 
 /**
  * Enforce the upload policy of the target folder's purpose (allowed MIME types + max size) before
@@ -318,6 +320,8 @@ export async function confirmUpload(
     let actualSize = input.size;
     let storageMimeType: string | undefined;
     const stat = await deps.driver.stat(input.key).catch((err: Error) => {
+      // An unreachable storage stays the typed 503 (retry later), not a generic failure.
+      if ((err as { code?: unknown }).code === MEDIA_ERROR_CODES.STORAGE_UNAVAILABLE) throw err;
       throw new Error(
         `Cannot verify uploaded file metadata for key '${input.key}': ${err.message}. ` +
           `Refusing to trust client-provided metadata.`,
@@ -495,6 +499,28 @@ export async function confirmUpload(
      * none.
      */
     const storedVariants = input.variants?.length ? await toStoredVariants(deps, input.key, input.variants) : [];
+    // The folder's declared sizes: every one present, none extra, each measured from its own stored bytes.
+    const declared =
+      typeof input.declaredVariants === 'function' ? input.declaredVariants(folder) : input.declaredVariants;
+    // Declared but empty: the folder takes no variants, so any sent is refused.
+    if (declared !== undefined && (declared.length > 0 || storedVariants.length > 0)) {
+      const heads = await Promise.all(
+        storedVariants.map(async (v) => ({
+          name: v.name,
+          mimeType: v.mimeType,
+          head: await readStoredHead(deps.driver, v.key),
+        })),
+      );
+      const measured = assertDeclaredVariants(
+        declared,
+        heads,
+        readImageSize(await readStoredHead(deps.driver, input.key)),
+      );
+      for (const variant of storedVariants) {
+        const size = measured.get(variant.name);
+        if (size) Object.assign(variant, { width: size.width, height: size.height });
+      }
+    }
 
     if (deps.repository.storageBudget) {
       await deps.repository.storageBudget.assertAllocation(input.key, String(organizationId), actualSize);
@@ -541,7 +567,8 @@ export async function confirmUpload(
             tokenVersion: 0,
             variants: storedVariants,
             tags: [],
-            metadata: {},
+            // A quarantined asset is marked so the failed-upload sweep keeps it for review.
+            metadata: scanQuarantineReason ? { quarantine: { reason: scanQuarantineReason, at: new Date() } } : {},
             ...(organizationId && { organizationId }),
             ...(input.expiresAt && { expiresAt: input.expiresAt }),
             ...(input.width !== undefined && { width: input.width }),

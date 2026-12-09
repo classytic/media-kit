@@ -116,6 +116,12 @@ export type {
 export { ImageProcessor, createImageProcessor } from './processing/image.js';
 export { calculateFocalPointCrop, isValidFocalPoint, DEFAULT_FOCAL_POINT } from './processing/focal-point.js';
 export { generateThumbHash } from './processing/thumbhash.js';
+export { readImageSize, sniffImageType } from './processing/image-size.js';
+export type { ImageSize } from './processing/image-size.js';
+export { assertDeclaredVariants, VARIANT_EDGE_TOLERANCE } from './operations/declared-variants.js';
+export { failureMarker, quarantineMarker } from './operations/failed-uploads.js';
+export type { FailedUploadSweepOptions, FailedUploadSweepReport } from './operations/failed-uploads.js';
+export type { DeclaredVariant, VariantBytes } from './operations/declared-variants.js';
 export {
   DEVICE_WIDTHS,
   COMPACT_WIDTHS,
@@ -255,6 +261,16 @@ export type { HttpError } from '@classytic/repo-core/errors';
 // media-kit's wire error codes (typed `HttpError` refusals carry one on `code`).
 export { MEDIA_ERROR_CODES } from './errors.js';
 export type { MediaErrorCode } from './errors.js';
+// Storage resilience: timeout, deadline, bounded retries and a circuit breaker for any driver (GCSProvider has it built in).
+export {
+  CircuitBreaker,
+  DEFAULT_BREAKER_COOLDOWN_MS,
+  DEFAULT_BREAKER_FAILURE_THRESHOLD,
+  DEFAULT_STORAGE_DEADLINE_MS,
+  DEFAULT_STORAGE_TIMEOUT_MS,
+  withStorageResilience,
+} from './utils/storage-resilience.js';
+export type { CircuitBreakerOptions, StorageResilienceOptions } from './utils/storage-resilience.js';
 export type {
   AggregatePaginationResult,
   AnyPaginationResult as PaginationResult,

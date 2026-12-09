@@ -358,3 +358,32 @@ async function fetchUrl(
     });
   });
 }
+
+/**
+ * Read a URL's content type without downloading it: one GET for the first byte, under the same
+ * SSRF guard and IP pinning as `downloadFromUrl`, redirects followed. Nothing is kept.
+ */
+export async function probeUrlContentType(url: string, timeout = 5_000, redirectDepth = 0): Promise<{ mimeType: string }> {
+  const resolvedIP = await validateUrlSafety(url);
+  return new Promise((resolve, reject) => {
+    const transport = new URL(url).protocol === 'https:' ? https : http;
+    const req = transport.get(url, { timeout, lookup: createPinnedLookup(resolvedIP), headers: { range: 'bytes=0-0' } }, (res) => {
+      res.destroy();
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        if (redirectDepth >= 5) {
+          reject(mediaError(422, MEDIA_ERROR_CODES.IMPORT_FETCH_FAILED, `URL check failed: too many redirects for ${url}`));
+          return;
+        }
+        probeUrlContentType(new URL(res.headers.location, url).href, timeout, redirectDepth + 1).then(resolve, reject);
+        return;
+      }
+      if (!res.statusCode || res.statusCode >= 400) {
+        reject(mediaError(422, MEDIA_ERROR_CODES.IMPORT_FETCH_FAILED, `URL check failed: HTTP ${res.statusCode} for ${url}`, { upstreamStatus: res.statusCode }));
+        return;
+      }
+      resolve({ mimeType: (res.headers['content-type'] || '').split(';')[0]?.trim().toLowerCase() || 'application/octet-stream' });
+    });
+    req.on('timeout', () => { req.destroy(); reject(mediaError(422, MEDIA_ERROR_CODES.IMPORT_FETCH_FAILED, `URL check failed: timed out for ${url}`)); });
+    req.on('error', (error) => reject(mediaError(422, MEDIA_ERROR_CODES.IMPORT_FETCH_FAILED, `URL check failed: ${error.message}`)));
+  });
+}

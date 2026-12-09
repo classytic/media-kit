@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config';
 import { resolve } from 'path';
 import { config as loadEnv } from 'dotenv';
 
+// Every suite runs on this MongoDB (the commerce floor, be-prod MONGODB_FLOOR.testBinary), never mongodb-memory-server's own default.
+process.env.MONGOMS_VERSION = '9.0.4';
+
 // Load env from tests/.env for e2e provider credentials
 loadEnv({ path: resolve(__dirname, 'tests/.env') });
 

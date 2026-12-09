@@ -263,13 +263,16 @@ import { StorageRouter } from '@classytic/media-kit/providers/router';
 const router = new StorageRouter({
   routes: [
     { match: (key) => key.startsWith('private/'), driver: new S3Provider({ ... }) },
-    { match: (key) => key.startsWith('public/'),  driver: new GCSProvider({ ... }) },
+    // Objects are private unless public is stated: makePublic, or a bucket IAM grant
+    { match: (key) => key.startsWith('public/'),  driver: new GCSProvider({ bucket: 'cdn-media', makePublic: true }) },
   ],
   default: new LocalProvider({ basePath: './uploads' }),
 });
 ```
 
 Each driver supports: `write`, `read`, `delete`, `exists`, `stat`, `copy` (optional), signed URLs, multipart (S3) or resumable (GCS) upload.
+
+**Storage outages.** `GCSProvider` has one retry layer (its own: 3 retries, 100 ms doubling to 5 s, full jitter; the `@google-cloud/storage` client it builds has the library's retry off), a 5 s timeout per attempt and a 12 s deadline per metadata-sized call (`timeoutMs`, `deadlineMs`), and a circuit breaker (`circuitBreaker: { failureThreshold: 5, cooldownMs: 30_000 }`, `false` turns it off). An outage ends in 503 `media.storage.unavailable` with `retryAfter` (seconds; arc sends it as `Retry-After`); an open breaker answers at once without a request; a 404 or 403 is unchanged. Any other driver: `withStorageResilience(driver, { timeoutMs?, deadlineMs?, circuitBreaker? })` from the root entry.
 
 ### Presigned PUT on local disk (development only)
 

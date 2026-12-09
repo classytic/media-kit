@@ -192,6 +192,11 @@ export interface ExternalMediaConfig {
    * http(s) origin.
    */
   allowedOrigins?: string[] | undefined;
+  /**
+   * How `registerExternal({ verify })` reads a link's content type. Default `probeUrlContentType`
+   * (one SSRF-guarded request for the first byte). A host with its own egress proxy supplies its own.
+   */
+  probe?: ((url: string, timeoutMs?: number) => Promise<{ mimeType: string }>) | undefined;
 }
 
 /**
@@ -204,6 +209,12 @@ export interface ExternalMediaConfig {
 export interface RegisterExternalInput {
   /** Absolute http(s) URL of the externally-hosted asset. REQUIRED. */
   url: string;
+  /**
+   * Check the link once before registering: one request for its first byte (SSRF-guarded), its
+   * content type must match `accept` (`'image/*'` or an exact type), else 400
+   * `media.external.not_accepted`. The checked type becomes `mimeType`. Nothing is downloaded or kept.
+   */
+  verify?: { accept: string; timeoutMs?: number } | undefined;
   /** Display filename. Default: last path segment of the URL, or `external-<hash>`. */
   filename?: string | undefined;
   /** MIME type, if known. Default: 'application/octet-stream'. */

@@ -234,8 +234,20 @@ const files = readdirSync(distRoot, { recursive: true }).filter((file) => statSy
 const sizeOf = (files) => files.reduce((total, file) => total + statSync(new URL(file, distRoot)).size, 0);
 const runtimeBytes = sizeOf(files.filter((file) => file.endsWith('.mjs')));
 const declarationBytes = sizeOf(files.filter((file) => file.endsWith('.d.mts')));
-assert.ok(runtimeBytes < 425_000, `dist runtime size ${runtimeBytes} exceeds 425KB budget`);
-assert.ok(declarationBytes < 250_000, `dist declaration size ${declarationBytes} exceeds 250KB budget`);
+// Budgets are the measured sizes; they only rise with a stated reason. Current: the GCS/S3 provider
+// additions (injected auth, the resumable session protocol, the MD5 check) live in the lazily loaded
+// `./providers/gcs` and `./providers/s3` entries; the failed-upload sweep and declared variants are in
+// the root. The root entry grew only by the four `media.storage.*` codes in MEDIA_ERROR_CODES. The
+// declarations also carry the `resumableChunkSize` memory/throughput docblock. Then +10 KB runtime / +6 KB
+// declarations: the storage-resilience chunk (timeout, deadline, circuit breaker, `withStorageResilience`, the
+// `media.storage.unavailable` 503) shared by the root and `./providers/gcs`.
+const RUNTIME_BUDGET = 450_102;
+const DECLARATION_BUDGET = 268_244;
+assert.ok(runtimeBytes <= RUNTIME_BUDGET, `dist runtime size ${runtimeBytes} exceeds ${RUNTIME_BUDGET} B budget`);
+assert.ok(
+  declarationBytes <= DECLARATION_BUDGET,
+  `dist declaration size ${declarationBytes} exceeds ${DECLARATION_BUDGET} B budget`,
+);
 
 const rootFile = fileURLToPath(new URL('index.mjs', distRoot));
 const reached = new Set();

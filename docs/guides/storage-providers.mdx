@@ -88,45 +88,80 @@ Store files in Google Cloud Storage.
 npm install @google-cloud/storage
 ```
 
-### Basic Configuration
+### Auth: keyless first
+
+On Cloud Run, GCE or GKE (Workload Identity), pass no auth fields: the client uses the attached service account through Application Default Credentials.
 
 ```typescript
 import { GCSProvider } from '@classytic/media-kit/providers/gcs';
 
-const driver = new GCSProvider({
-  bucket: 'my-bucket',
-  projectId: 'my-project',
-  credentials: {
-    client_email: process.env.GCS_CLIENT_EMAIL,
-    private_key: process.env.GCS_PRIVATE_KEY,
-  },
-});
+const driver = new GCSProvider({ bucket: 'my-bucket' });
 ```
 
-### With Service Account File
+Anywhere else, inject an auth client: impersonation, Workload Identity Federation or a downscoped client. The provider builds a `Storage` around it and nothing else.
+
+```typescript
+import { GoogleAuth, Impersonated } from 'google-auth-library';
+
+const authClient = new Impersonated({
+  sourceClient: await new GoogleAuth().getClient(),
+  targetPrincipal: 'media-writer@my-project.iam.gserviceaccount.com',
+  targetScopes: ['https://www.googleapis.com/auth/devstorage.read_write'],
+});
+const driver = new GCSProvider({ bucket: 'my-bucket', projectId: 'my-project', authClient });
+
+// Or a Storage you built yourself, used as given:
+const driver2 = new GCSProvider({ bucket: 'my-bucket', storage });
+```
+
+A key file or inline key is the last resort (a long-lived secret to store and rotate):
+
+```typescript
+const driver = new GCSProvider({ bucket: 'my-bucket', keyFilename: './service-account.json' });
+```
+
+`authClient` and `storage` exclude each other and exclude `keyFilename` / `credentials`; `storage` also excludes `projectId` and `apiEndpoint`. A mix throws `media.storage.config_invalid` at construction.
+
+### Public or private
+
+Objects are private by default. Serve public media (product images, storefront assets) either from a bucket whose IAM grants `allUsers` the `roles/storage.objectViewer` role (needed with uniform bucket-level access), or with per-object ACLs:
 
 ```typescript
 const driver = new GCSProvider({
-  bucket: 'my-bucket',
-  keyFilename: './service-account.json',
-});
-```
-
-### With CDN
-
-```typescript
-const driver = new GCSProvider({
-  bucket: 'my-bucket',
+  bucket: 'my-public-bucket',
+  makePublic: true, // grant allUsers read on every write and copy
   publicUrl: 'https://cdn.example.com',
 });
 ```
+
+If the bucket refuses the grant (public access prevention, uniform access, no ACL permission), the write fails with `media.storage.public_refused` and the object is deleted; later public writes on that provider fail before uploading. A write with `{ acl: 'private' }` is never made public.
+
+### Streams and resumable uploads
+
+Stream bodies use a resumable session when `resumable: 'auto'` (the default) and the size is unknown or above `resumableThreshold` (8 MiB). Each request carries `resumableChunkSize` bytes (32 MiB, a multiple of 256 KiB). After a lost connection or a 408/429/5xx the provider asks the session how many bytes it committed and continues from there with the bytes it still holds; the source stream is never rewound. Pass `size` when you know it, and `onProgress` for committed bytes:
+
+```typescript
+await driver.write(key, dumpStream, 'application/gzip', {
+  onProgress: (bytes) => log.info({ bytes }, 'uploaded'),
+});
+```
+
+Past `retry.maxRetries` failures without progress the write fails with `media.storage.upload_interrupted`. `resumeStateOf(err)` returns `{ uri, offset }`; a caller that can reopen its source at `offset` (a file) continues the same session:
+
+```typescript
+import { resumeStateOf } from '@classytic/media-kit/providers/gcs';
+
+const state = resumeStateOf(err);
+if (state) await driver.write(key, fs.createReadStream(path, { start: state.offset }), type, { resume: state });
+```
+
+The session URI is a write capability: it is kept off the error's `meta` and must not be logged.
 
 ### With Retry Configuration
 
 ```typescript
 const driver = new GCSProvider({
   bucket: 'my-bucket',
-  keyFilename: './service-account.json',
   retry: {
     maxRetries: 5,
     baseDelay: 200,
@@ -141,13 +176,18 @@ const driver = new GCSProvider({
 | Option | Type | Description |
 |---|---|---|
 | `bucket` | `string` | GCS bucket name (required) |
-| `projectId` | `string` | Google Cloud project ID |
-| `keyFilename` | `string` | Path to service account JSON file |
-| `credentials` | `object` | `{ client_email, private_key }` |
+| `projectId` | `string` | Project for the client the provider builds |
+| `authClient` | `AuthClient \| GoogleAuth` | Injected auth (impersonation, Workload Identity Federation) |
+| `storage` | `Storage` | A ready client, used as given |
+| `apiEndpoint` | `string` | GCS-compatible endpoint (emulator) for the client the provider builds |
+| `keyFilename` | `string` | Service account JSON file (last resort) |
+| `credentials` | `object` | `{ client_email, private_key }` (last resort) |
 | `publicUrl` | `string` | CDN URL override |
-| `makePublic` | `boolean` | Make uploaded files publicly accessible (default: `true`) |
+| `makePublic` | `boolean` | Grant `allUsers` read on writes and copies (default: `false`) |
 | `retry` | `RetryOptions` | Retry configuration for transient failures |
-
+| `resumable` | `boolean \| 'auto'` | Stream bodies through a resumable session (default: `'auto'`) |
+| `resumableThreshold` | `number` | Bytes above which `'auto'` resumes (default: 8 MiB) |
+| `resumableChunkSize` | `number` | Bytes per resumable request, a 256 KiB multiple (default: 32 MiB; memory per concurrent upload) |
 ## Driver Methods
 
 Both S3 and GCS drivers implement the full `StorageDriver` interface.
@@ -290,10 +330,8 @@ import { GCSProvider } from '@classytic/media-kit/providers/gcs';
 function getDriver() {
   switch (process.env.STORAGE_DRIVER) {
     case 'gcs':
-      return new GCSProvider({
-        bucket: process.env.GCS_BUCKET,
-        keyFilename: process.env.GCS_KEY_FILE,
-      });
+      // The runtime identity (ADC); no key file.
+      return new GCSProvider({ bucket: process.env.GCS_BUCKET });
     case 's3':
     default:
       return new S3Provider({

@@ -111,6 +111,11 @@ const MIME_EXT: Record<string, string> = {
   'image/png': 'png',
 };
 
+/** The storage extension of a derivative format; refuses a format a derivative may not take. */
+export function derivativeExtension(contentType: string): string {
+  return extensionFor(contentType);
+}
+
 function extensionFor(contentType: string): string {
   const ext = MIME_EXT[contentType.toLowerCase().split(';')[0]?.trim() ?? ''];
   if (!ext) {

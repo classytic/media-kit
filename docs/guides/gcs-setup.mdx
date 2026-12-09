@@ -27,8 +27,8 @@ npm install @google-cloud/storage
    - **Region** for single-region (cheapest, lowest latency to that region)
    - **Multi-region** for high availability across regions
 5. Select **Standard** storage class for frequently accessed media
-6. Under **Access control**, choose **Fine-grained** (recommended for mixed public/private files)
-7. **Uncheck** "Enforce public access prevention" — media-kit uses `makePublic: true` to make uploaded files publicly readable (required for social media platforms to fetch URLs). If this is enforced, `makePublic` calls will fail with 403.
+6. Under **Access control**, choose **Uniform** (recommended). Public media is then served by granting `allUsers` the `Storage Object Viewer` role on the bucket; a private bucket keeps public access prevention enforced. Choose **Fine-grained** only if you want per-object public ACLs (`makePublic: true`).
+7. Leave "Enforce public access prevention" **checked** for a private bucket. Uncheck it only for a bucket that serves public media. GCSProvider writes private objects by default; with `makePublic: true` on a bucket that enforces it, the write fails with `media.storage.public_refused` and the object is deleted.
 8. Click **Create**
 
 ### Using the `gcloud` CLI
@@ -37,17 +37,21 @@ npm install @google-cloud/storage
 # Set your project
 gcloud config set project YOUR_PROJECT_ID
 
-# Create a regional bucket (fine-grained access, public access allowed)
+# A private bucket (uniform access, public access prevented): backups, user files
+gcloud storage buckets create gs://myapp-private \
+  --location=us-central1 \
+  --default-storage-class=STANDARD \
+  --uniform-bucket-level-access \
+  --public-access-prevention
+
+# A public-media bucket (product images, storefront assets): uniform access + public read via IAM
 gcloud storage buckets create gs://myapp-media-prod \
   --location=us-central1 \
   --default-storage-class=STANDARD \
+  --uniform-bucket-level-access \
   --no-public-access-prevention
-
-# Or create a multi-region bucket
-gcloud storage buckets create gs://myapp-media-prod \
-  --location=US \
-  --default-storage-class=STANDARD \
-  --no-public-access-prevention
+gcloud storage buckets add-iam-policy-binding gs://myapp-media-prod \
+  --member=allUsers --role=roles/storage.objectViewer
 ```
 
 ### Verify the Bucket
@@ -60,57 +64,50 @@ gcloud storage ls gs://myapp-media-prod
 
 ## 2. Authentication Methods
 
-GCSProvider supports four authentication methods. Choose the one that fits your environment.
+Prefer an identity with no key material. Methods are listed best first.
 
-### Method A: Service Account Key File
+### Method A: The runtime identity (ADC)
 
-Best for local development and traditional server deployments.
-
-1. Go to [IAM & Admin > Service Accounts](https://console.cloud.google.com/iam-admin/service-accounts)
-2. Click **Create Service Account**
-3. Name it (e.g., `media-storage`) and grant the **Storage Object Admin** role
-4. Click the service account, go to **Keys** tab, and click **Add Key > Create new key > JSON**
-5. Save the downloaded file (e.g., `gcs-service-account.json`)
+Best on Google Cloud (Cloud Run, GKE with Workload Identity, Compute Engine, Cloud Functions). The attached service account is discovered automatically; pass no auth fields:
 
 ```typescript
 import { GCSProvider } from '@classytic/media-kit/providers/gcs';
 
-const provider = new GCSProvider({
-  bucket: 'myapp-media-prod',
-  keyFilename: './gcs-service-account.json',
-});
+const provider = new GCSProvider({ bucket: 'myapp-media-prod' });
 ```
 
-**Important:** Add `gcs-service-account.json` to your `.gitignore`. Never commit key files.
+For local development, `gcloud auth application-default login` gives ADC your own user credentials.
 
-### Method B: Credentials Object
+### Method B: An injected auth client (impersonation, Workload Identity Federation)
 
-Best for deployments where you inject secrets via environment variables.
+Best off Google Cloud, or when one process writes as a different service account. Pass a ready `authClient`; the provider builds a `Storage` around it and nothing else. Impersonation needs `roles/iam.serviceAccountTokenCreator` on the target service account only.
+
+```typescript
+import { GoogleAuth, Impersonated } from 'google-auth-library';
+
+const authClient = new Impersonated({
+  sourceClient: await new GoogleAuth().getClient(),
+  targetPrincipal: 'media-writer@my-project.iam.gserviceaccount.com',
+  targetScopes: ['https://www.googleapis.com/auth/devstorage.read_write'],
+});
+
+const provider = new GCSProvider({ bucket: 'myapp-media-prod', projectId: 'my-project', authClient });
+```
+
+Workload Identity Federation (AWS, Azure, GitHub Actions, any OIDC issuer) works the same way: build the client with `ExternalAccountClient.fromJSON(config)` and pass it as `authClient`. A `Storage` you built yourself can be passed as `storage` instead. `projectId` (or `authClient.projectId`) skips project discovery.
+
+### Method C: A key file or inline key (last resort)
+
+A downloaded key is a long-lived secret to store, rotate and never commit. Use it only where A and B are not possible.
 
 ```typescript
 const provider = new GCSProvider({
   bucket: 'myapp-media-prod',
-  projectId: process.env.GCS_PROJECT_ID,
-  credentials: {
-    client_email: process.env.GCS_CLIENT_EMAIL,
-    private_key: process.env.GCS_PRIVATE_KEY,
-  },
+  keyFilename: './gcs-service-account.json', // or GOOGLE_APPLICATION_CREDENTIALS, read by ADC
 });
-```
 
-When storing the private key in an environment variable, preserve the newlines:
-
-```bash
-# .env
-GCS_PROJECT_ID=my-project-123456
-GCS_CLIENT_EMAIL=media-storage@my-project-123456.iam.gserviceaccount.com
-GCS_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nMIIEv...your-key-here...\n-----END PRIVATE KEY-----\n"
-```
-
-In your code, parse the escaped newlines:
-
-```typescript
-const provider = new GCSProvider({
+// Inline, from secrets in the environment:
+const provider2 = new GCSProvider({
   bucket: process.env.GCS_BUCKET,
   projectId: process.env.GCS_PROJECT_ID,
   credentials: {
@@ -120,43 +117,7 @@ const provider = new GCSProvider({
 });
 ```
 
-### Method C: Application Default Credentials (ADC)
-
-Best for Google Cloud-hosted environments (Cloud Run, GKE, Compute Engine, Cloud Functions).
-
-When running on Google Cloud infrastructure, credentials are automatically discovered. No configuration needed:
-
-```typescript
-const provider = new GCSProvider({
-  bucket: 'myapp-media-prod',
-  // No credentials needed -- ADC handles it
-});
-```
-
-For local development with ADC:
-
-```bash
-gcloud auth application-default login
-```
-
-This stores credentials at `~/.config/gcloud/application_default_credentials.json` which the SDK picks up automatically.
-
-### Method D: Environment Variable Key File
-
-Set the `GOOGLE_APPLICATION_CREDENTIALS` environment variable to point to your key file:
-
-```bash
-export GOOGLE_APPLICATION_CREDENTIALS="/path/to/gcs-service-account.json"
-```
-
-Then initialize without explicit credentials:
-
-```typescript
-const provider = new GCSProvider({
-  bucket: 'myapp-media-prod',
-  // SDK reads GOOGLE_APPLICATION_CREDENTIALS automatically
-});
-```
+`authClient`, `storage` and a key exclude each other; a mix throws `media.storage.config_invalid` at construction.
 
 ---
 
@@ -269,83 +230,78 @@ const provider = new GCSProvider({
   // Required
   bucket: 'myapp-media-prod',
 
-  // Authentication (pick one)
-  keyFilename: './gcs-service-account.json',
-  // -- or --
-  projectId: 'my-project-123456',
-  credentials: {
-    client_email: 'sa@project.iam.gserviceaccount.com',
-    private_key: '-----BEGIN PRIVATE KEY-----\n...',
-  },
-  // -- or --
-  // Omit both for ADC
+  // Authentication (at most one; omit all for the runtime identity)
+  authClient,              // impersonated / federated client
+  // storage,              // or a ready Storage
+  // keyFilename / credentials: last resort
 
   // Public access
-  makePublic: true,        // Default: true. Makes uploaded files publicly readable.
+  makePublic: false,       // Default: false. true grants allUsers read on every write and copy.
 
   // CDN override
   publicUrl: 'https://cdn.example.com',  // Replaces default GCS URL in results
 
-  // Retry for transient failures
+  // Stream bodies
+  resumable: 'auto',              // Default: 'auto' (resumable above the threshold or when the size is unknown)
+  resumableThreshold: 8 * 1024 * 1024,  // Default: 8 MiB
+  resumableChunkSize: 32 * 1024 * 1024, // Default: 32 MiB, a multiple of 256 KiB (memory per upload; see below)
+
+  // Retry for transient failures (and each resumable request)
   retry: {
     maxRetries: 3,         // Default: 3
     baseDelay: 100,        // Default: 100ms
     maxDelay: 5000,        // Default: 5000ms
     backoffMultiplier: 2,  // Default: 2
+    jitter: 'full',        // Default for GCSProvider: 'full' (random 0..delay)
   },
+
+  // Storage outages
+  timeoutMs: 5_000,        // Default: 5 s per attempt of a metadata-sized call (stat, exists, delete, copy, list)
+  deadlineMs: 12_000,      // Default: 12 s per such call across its retries
+  circuitBreaker: { failureThreshold: 5, cooldownMs: 30_000 }, // Default; false turns it off
+  libraryRetry: false,     // Default: the @google-cloud/storage client's own retry stays off (one retry layer)
 });
 ```
 
 ### Minimal Configuration
 
 ```typescript
-const provider = new GCSProvider({
-  bucket: 'myapp-media-prod',
-  keyFilename: './gcs-service-account.json',
-});
+const provider = new GCSProvider({ bucket: 'myapp-media-prod' });
 ```
 
-### Production Configuration
+### Public Media (product images, storefront assets)
+
+Public read must be stated. With a uniform-access bucket that grants `allUsers` object viewer (section 1), no flag is needed. With a fine-grained bucket, make each object public:
 
 ```typescript
 const provider = new GCSProvider({
   bucket: process.env.GCS_BUCKET,
-  projectId: process.env.GCS_PROJECT_ID,
-  credentials: {
-    client_email: process.env.GCS_CLIENT_EMAIL,
-    private_key: process.env.GCS_PRIVATE_KEY.replace(/\\n/g, '\n'),
-  },
   publicUrl: process.env.CDN_URL,
   makePublic: true,
-  retry: {
-    maxRetries: 5,
-    baseDelay: 200,
-    maxDelay: 10000,
-    backoffMultiplier: 2,
-  },
 });
 ```
 
-### Private Bucket Configuration
+If the bucket refuses the grant, the write fails with `media.storage.public_refused`, the object is deleted, and later public writes on that provider fail before uploading.
 
-For files that should not be publicly accessible (use signed URLs instead):
+### Private Media and Large Streams
+
+Objects are private by default; serve them with signed URLs:
 
 ```typescript
-const provider = new GCSProvider({
-  bucket: 'myapp-private-media',
-  keyFilename: './gcs-service-account.json',
-  makePublic: false,
-});
+const provider = new GCSProvider({ bucket: 'myapp-private-media' });
 
-// Upload returns a storage key, not a public URL
 const file = await media.upload({
   buffer: fileBuffer,
   filename: 'confidential.pdf',
   mimeType: 'application/pdf',
 });
-
-// Generate a temporary signed URL for access
 const signedUrl = await provider.getSignedUrl(file.key, 3600); // 1 hour
+```
+
+A stream (a database dump, a video) goes through a resumable session. Each chunk waits for its response before the next is sent, and each upload holds one chunk in memory, so N concurrent resumable uploads hold up to N x `resumableChunkSize`. Bigger chunks cost memory and gain throughput on high-latency links; smaller chunks resend less after a failure. Example, a 64 MB stream from Dhaka to us-central1: 8 MiB chunks gave 2.0 MB/s, 32 MiB gave 4.2 MB/s, one simple request gave 3.6 MB/s; a 133 MB upload took 69 s at 8 MiB and 33 s at 32 MiB. A lost connection resumes from the bytes the session committed, and progress reports committed bytes:
+
+```typescript
+await provider.write(key, dumpStream, 'application/gzip', { onProgress: (bytes) => log.info({ bytes }) });
 ```
 
 ### Using with createMedia
@@ -357,7 +313,6 @@ import { GCSProvider } from '@classytic/media-kit/providers/gcs';
 const media = createMedia({
   driver: new GCSProvider({
     bucket: process.env.GCS_BUCKET,
-    keyFilename: './gcs-service-account.json',
     publicUrl: 'https://cdn.example.com',
   }),
 
@@ -475,8 +430,7 @@ cdn.example.com  A  34.120.x.x
 
 ```typescript
 const provider = new GCSProvider({
-  bucket: 'myapp-media-prod',
-  keyFilename: './gcs-service-account.json',
+  bucket: 'myapp-media-prod', // public read via the bucket's IAM (section 1)
   publicUrl: 'https://cdn.example.com',
 });
 
@@ -639,7 +593,7 @@ All checks passed. GCS is configured correctly.
 
 ### `makePublic` Fails
 
-**Symptom:** `ApiError: ... does not have storage.objects.setIamPolicy access`
+**Symptom:** a write with `makePublic: true` fails with `media.storage.public_refused` (the object is deleted, and later public writes fail before uploading). The message carries GCS's reason: 412 for public access prevention, 400 for uniform bucket-level access, 403 for a missing permission.
 
 **Fixes:**
 
@@ -650,7 +604,7 @@ All checks passed. GCS is configured correctly.
     --member="allUsers" \
     --role="roles/storage.objectViewer"
   ```
-  Then set `makePublic: false` in the provider config since objects are already public via bucket policy.
+  Then drop `makePublic` (the default is `false`): objects are already public via the bucket policy.
 
 ### Private Key Newline Issues
 

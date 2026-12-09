@@ -7,7 +7,7 @@ Verbs live on `engine.repositories.media` (a mongokit Repository), not on the en
 |---|---|
 | Create the engine | `defineMedia(shape).bind(connection, runtime)` |
 | Local disk (dev) | `LocalProvider` from `@classytic/media-kit/providers/local` |
-| GCS bucket | `GCSProvider` from `@classytic/media-kit/providers/gcs` (set `makePublic: false` for private) |
+| GCS bucket | `GCSProvider` from `@classytic/media-kit/providers/gcs` (keyless: ADC or an injected auth client; private unless `makePublic: true`) |
 | S3, R2, MinIO | `S3Provider` from `@classytic/media-kit/providers/s3` |
 | Several backends by key prefix | `StorageRouter` from `@classytic/media-kit/providers/router` |
 | Browser uploads straight to storage | `repo.getSignedUploadUrl`, then `repo.confirmUpload` |

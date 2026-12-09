@@ -13,9 +13,11 @@ import type {
   QualityMap,
 } from '../types/processing.js';
 import type { OperationContext } from '../types/uploads.js';
+import type { SizeVariant } from '../types/processing.js';
 import { getExtension, isImage, isRawImage, isVideo, updateFilenameExtension } from '../utils/mime';
 import { getContentType, getAspectRatio, generateKey, deleteKeysBestEffort, log } from './helpers';
 import { generateThumbHash } from '../processing/thumbhash';
+import { mediaError, MEDIA_ERROR_CODES } from '../errors.js';
 
 export interface ProcessImageParams {
   buffer: Buffer;
@@ -30,6 +32,12 @@ export interface ProcessImageParams {
   quality?: number | QualityMap;
   format?: 'webp' | 'jpeg' | 'png' | 'avif' | 'original';
   maxWidth?: number;
+  /**
+   * This upload's size variants in place of the engine's `processing.sizes`. Stated sizes are REQUIRED: an image
+   * that cannot be made into every one of them fails the upload (`media.variants.unavailable` when no processor
+   * runs), never stores without them.
+   */
+  sizes?: SizeVariant[];
   maxHeight?: number;
   /**
    * Called synchronously after EVERY successful storage write (`__original`,
@@ -162,6 +170,13 @@ export async function processImage(deps: OperationDeps, params: ProcessImagePara
   }
 }
 
+/** A processor that will actually run: the sharp-backed one only once sharp loaded; an adapter is trusted. */
+function processorAvailable(processor: OperationDeps['processor']): boolean {
+  if (!processor) return false;
+  const probe = processor as { isAvailable?: () => boolean };
+  return typeof probe.isAvailable === 'function' ? probe.isAvailable() : true;
+}
+
 async function runProcessImage(
   deps: OperationDeps,
   params: ProcessImageParams,
@@ -202,6 +217,19 @@ async function runProcessImage(
     }
   }
 
+  // Sizes this upload states (a folder's declared variants) must all be made; the engine's default sizes stay best effort.
+  const required = params.sizes?.length && !skipProcessing && isImage(mimeType) ? params.sizes : undefined;
+  if (
+    required &&
+    !(deps.config.processing?.enabled && processorAvailable(deps.processor) && deps.processor?.generateVariants)
+  ) {
+    throw mediaError(
+      503,
+      MEDIA_ERROR_CODES.VARIANTS_UNAVAILABLE,
+      `[media] this upload needs the variants ${required.map((v) => v.name).join(', ')} and no image processor runs here (install sharp, or upload them made on the client).`,
+      { variants: required.map((v) => v.name) },
+    );
+  }
   const shouldProcess = !skipProcessing && deps.config.processing?.enabled && deps.processor && isImage(mimeType);
 
   if (shouldProcess && deps.processor) {
@@ -238,7 +266,7 @@ async function runProcessImage(
 
       // Smart skip detection BEFORE processing
       let skipMainProcess = false;
-      if (deps.config.processing?.smartSkip && deps.processor?.isOptimized) {
+      if (!required && deps.config.processing?.smartSkip && deps.processor?.isOptimized) {
         const isOptimized = await deps.processor.isOptimized(buffer, mimeType);
         const targetFormat = processOpts.format;
         const FORMAT_MIME_MAP: Record<string, string> = {
@@ -302,13 +330,19 @@ async function runProcessImage(
         });
 
         // Generate and upload size variants sequentially (memory-efficient)
-        const sizeVariants = deps.config.processing?.sizes;
+        const sizeVariants = params.sizes ?? deps.config.processing?.sizes;
         if (sizeVariants && sizeVariants.length > 0) {
           for (const variant of sizeVariants) {
-            if (!deps.processor?.generateVariants) continue;
+            if (!deps.processor?.generateVariants) {
+              if (required) throw new Error(`the processor makes no variants (${variant.name})`);
+              continue;
+            }
             const [variantResult] = await deps.processor.generateVariants(buffer, [variant], processOpts);
 
-            if (!variantResult) continue;
+            if (!variantResult) {
+              if (required) throw new Error(`the processor made no ${variant.name} variant`);
+              continue;
+            }
 
             const baseFilename = finalFilename.replace(/\.[^.]+$/, '');
             const variantFilename = updateFilenameExtension(`${baseFilename}-${variant.name}`, variantResult.mimeType);
@@ -351,6 +385,17 @@ async function runProcessImage(
       // partial pipeline may have set, so the fallback really IS the
       // original: dimensions are re-derived from `buffer` below.
       await cleanupTrackedWrites(deps, tracker, variants, filename, (err as Error).message);
+      // Stated sizes are not optional: the original without them is a failed upload, not a fallback.
+      if (required) {
+        throw mediaError(
+          503,
+          MEDIA_ERROR_CODES.VARIANTS_UNAVAILABLE,
+          `[media] the variants ${required.map((v) => v.name).join(', ')} could not be made: ${(err as Error).message}`,
+          {
+            variants: required.map((v) => v.name),
+          },
+        );
+      }
       finalBuffer = buffer;
       finalMimeType = mimeType;
       finalFilename = preProcessFilename;

@@ -213,6 +213,10 @@ export function defineMedia(shape: MediaShape = {}): MediaBlueprint {
         bridges,
         signing: signer,
         authorize: runtime.authorize,
+        async imageProcessing(): Promise<boolean> {
+          await processorReady;
+          return processor !== null;
+        },
         /**
          * §6.4 — explicit index reconciliation.
          *
