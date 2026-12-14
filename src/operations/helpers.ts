@@ -419,7 +419,7 @@ export async function assertStoredContentMatches(
 }
 
 /** 415 `media.file.type_not_allowed`: the one refusal every upload path (direct, presign, confirm, multipart) shares. */
-export function fileTypeNotAllowed(mimeType: string, allowed: readonly string[]): Error {
+function fileTypeNotAllowed(mimeType: string, allowed: readonly string[]): Error {
   return mediaError(
     415,
     MEDIA_ERROR_CODES.FILE_TYPE_NOT_ALLOWED,

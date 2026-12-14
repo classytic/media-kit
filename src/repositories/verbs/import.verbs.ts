@@ -192,7 +192,12 @@ export async function registerExternalVerb(
     const accept = input.verify.accept.toLowerCase();
     const accepted = accept.endsWith('/*') ? mimeType.startsWith(accept.slice(0, -1)) : mimeType === accept;
     if (!accepted) {
-      throw mediaError(400, MEDIA_ERROR_CODES.EXTERNAL_NOT_ACCEPTED, `The link is ${mimeType}, not ${input.verify.accept}`, { mimeType });
+      throw mediaError(
+        400,
+        MEDIA_ERROR_CODES.EXTERNAL_NOT_ACCEPTED,
+        `The link is ${mimeType}, not ${input.verify.accept}`,
+        { mimeType },
+      );
     }
     checkedMimeType = mimeType;
   }

@@ -5,8 +5,13 @@ import { config as loadEnv } from 'dotenv';
 // Every suite runs on this MongoDB (the commerce floor, be-prod MONGODB_FLOOR.testBinary), never mongodb-memory-server's own default.
 process.env.MONGOMS_VERSION = '9.0.4';
 
-// Load env from tests/.env for e2e provider credentials
-loadEnv({ path: resolve(__dirname, 'tests/.env') });
+const liveFlag = process.env.MEDIA_KIT_LIVE_NETWORK;
+if (liveFlag !== undefined && liveFlag !== '0' && liveFlag !== '1') {
+  throw new Error('MEDIA_KIT_LIVE_NETWORK must be 0 or 1');
+}
+const liveNetwork = liveFlag === '1';
+if (liveNetwork) loadEnv({ path: resolve(__dirname, 'tests/.env') });
+else console.info('[media-kit tests] Live providers excluded. Opt in with MEDIA_KIT_LIVE_NETWORK=1 pnpm run test:e2e.');
 
 export default defineConfig({
   test: {
@@ -36,17 +41,16 @@ export default defineConfig({
           include: ['tests/integration/**/*.test.ts'],
           testTimeout: 30_000,
           hookTimeout: 30_000,
-          // Vitest 4 — `poolOptions.forks.singleFork: true` migrated to
-          // `maxWorkers: 1` + `isolate: false`. mongoose + mongodb-memory-
-          // server share a connection; running them in one worker avoids
-          // races. Different `maxWorkers` than `unit` requires unique
-          // groupOrder.
+          // One worker, files in series: each file's memory server and connection never race.
+          // Isolated, so a file's `vi.mock` reaches modules another file already loaded
+          // (tests/integration/url-import-scan.test.ts). A `maxWorkers` unlike `unit`'s needs
+          // its own groupOrder.
           maxWorkers: 1,
-          isolate: false,
+          isolate: true,
           sequence: { groupOrder: 1 },
         },
       },
-      {
+      ...(liveNetwork ? [{
         extends: true,
         test: {
           name: 'e2e',
@@ -54,10 +58,10 @@ export default defineConfig({
           testTimeout: 120_000,
           hookTimeout: 60_000,
           maxWorkers: 1,
-          isolate: false,
+          isolate: true,
           sequence: { groupOrder: 2 },
         },
-      },
+      }] : []),
     ],
   },
   resolve: {

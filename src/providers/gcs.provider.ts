@@ -33,9 +33,13 @@ import type {
   PresignedUploadResult,
   ResumableUploadSession,
   SignedReadOptions,
+  ListPage,
+  ListPageObject,
+  ListPageOptions,
 } from '../types/storage.js';
 import { MEDIA_ERROR_CODES, mediaError } from '../errors.js';
 import { isRetryableError, withRetry, type RetryOptions } from '../utils/retry';
+import { resolveListPageLimit } from '../utils/list-page.js';
 import {
   createStorageGuard,
   DEFAULT_STORAGE_DEADLINE_MS,
@@ -660,6 +664,40 @@ export class GCSProvider implements StorageDriver {
     for (const file of files) {
       yield file.name;
     }
+  }
+
+  /**
+   * One `objects.list` page: objects with size, updated, etag and storage class from the listing
+   * itself (no per-object metadata call), plus common prefixes when a delimiter is given.
+   */
+  async listPage(prefix: string, options?: ListPageOptions): Promise<ListPage> {
+    const limit = resolveListPageLimit(options);
+    const bucket = await this.getStorage();
+    const [files, nextQuery, apiResponse] = await this.guard.run('list', () =>
+      bucket.getFiles({
+        prefix,
+        maxResults: limit,
+        autoPaginate: false,
+        ...(options?.delimiter ? { delimiter: options.delimiter } : {}),
+        ...(options?.cursor ? { pageToken: options.cursor } : {}),
+      }),
+    );
+
+    const objects: ListPageObject[] = files.map((file) => {
+      const metadata: FileMetadata = file.metadata ?? {};
+      return {
+        key: file.name,
+        size: parseInt(String(metadata.size ?? '0'), 10) || 0,
+        ...(metadata.updated ? { lastModified: new Date(metadata.updated) } : {}),
+        ...(metadata.etag ? { etag: metadata.etag } : {}),
+        ...(metadata.storageClass ? { storageClass: metadata.storageClass } : {}),
+      };
+    });
+    const rawPrefixes = (apiResponse as { prefixes?: unknown } | undefined)?.prefixes;
+    const prefixes = Array.isArray(rawPrefixes) ? rawPrefixes.filter((p): p is string => typeof p === 'string') : [];
+    const cursor = (nextQuery as { pageToken?: string } | null | undefined)?.pageToken;
+
+    return cursor ? { objects, prefixes, cursor } : { objects, prefixes };
   }
 
   /**

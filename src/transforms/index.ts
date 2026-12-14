@@ -5,7 +5,7 @@
  */
 
 export { AssetTransformService, createAssetTransform } from './asset-transform';
-export type { AssetTransformConfig } from './asset-transform';
+export type { AssetTransformConfig, MediaTransformSource } from './asset-transform';
 
 export { StorageTransformCache } from './transform-cache';
 export type { StorageTransformCacheConfig } from './transform-cache';

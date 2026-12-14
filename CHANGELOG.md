@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 3.18.1 — 2026-12-14
+
+- 3.18.1: ranges from the fleet catalog, always >=floor (peers mongoose >=9.13.4, @classytic/mongokit >=3.50.1, @classytic/repo-core >=0.41.0, @classytic/primitives >=0.41.0). Built with tsdown 0.23 and TypeScript 7 (declarations keep their docblocks), tested on vitest 5; installs with pnpm; release notes come from changesets. Exports `SemaphoreAcquireError`, `SemaphoreOverloadError` (root) and `MediaTransformSource` (`./transforms`). Consumers: meet the raised peer floors.
+
+- `S3Provider.write` takes a stream of unknown length. It went to one `PutObject` with no length, which the SDK refuses (`Invalid value "undefined" for header "x-amz-decoded-content-length"`, seen against Cloudflare R2 with `@aws-sdk/client-s3` 3.1189.0 on 2026-12-11), so a database dump (a gzip stream) could not be stored on S3 or R2. Now a stream is read one part at a time (`partSize`, default 8 MiB, at least 5 MiB; `DEFAULT_S3_PART_SIZE`, `MIN_S3_PART_SIZE`): a stream that ends inside the first part is one `PutObject` of that Buffer, a longer one a multipart upload whose parts are each retried; a failure aborts the upload (no partial object). The size comes from the bytes read (no `stat` after the write). Each upload holds one part in memory. Consumer action: none. Tests: `tests/unit/s3-provider-stream.test.ts`, `tests/unit/s3-provider-retry.test.ts` (a stream's part is now retried).
+
+- `StorageDriver.listPage?(prefix, { delimiter?, limit?, cursor? }): Promise<ListPage>` (types `ListPage`, `ListPageObject`, `ListPageOptions` from the root entry), implemented by `S3Provider` (one `ListObjectsV2` per call, retried like `list`), `GCSProvider` (one `getFiles` page with `autoPaginate: false`, through the storage guard) and `LocalProvider` (sorted keys, one directory level with delimiter `/`, cursor = last key, same path traversal refusal as other calls). `list(prefix)` yields keys only and recurses, so a storage browser needed one HEAD per object and saw no folders or storage class; a page now carries size, modified, etag, storage class and common prefixes. `limit` defaults to 100; outside 1..1000 (or, on Local, a delimiter other than `/`) is a 400 with the new code `media.storage.list_invalid` (`MEDIA_ERROR_CODES.STORAGE_LIST_INVALID`). Consumer action: none. Tests: `tests/unit/list-page.test.ts`.
 
 ## 3.18.0 — 2026-12-09
 

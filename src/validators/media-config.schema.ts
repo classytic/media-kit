@@ -120,7 +120,9 @@ const signingConfigSchema = z
  */
 const externalConfigSchema = z.object({
   allowedOrigins: z.array(z.url()).optional(),
-  probe: z.custom<(url: string, timeoutMs?: number) => Promise<{ mimeType: string }>>((value) => typeof value === 'function').optional(),
+  probe: z
+    .custom<(url: string, timeoutMs?: number) => Promise<{ mimeType: string }>>((value) => typeof value === 'function')
+    .optional(),
 });
 
 export const schemaOptionsSchema = z

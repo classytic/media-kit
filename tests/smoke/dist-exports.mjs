@@ -204,6 +204,30 @@ OK('./types/* — aggregate and focused type-only subpaths resolve');
 const { readFileSync } = await import('node:fs');
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf-8'));
 
+// A range may be `catalog:peer`; the version it stands for is in pnpm-workspace.yaml.
+function resolveRange(name, range) {
+  if (!range?.startsWith('catalog:')) return range ?? '';
+  const wanted = range.slice('catalog:'.length) || 'default';
+  const unquote = (s) => s.replace(/^(['"])(.*)\1$/, '$2');
+  let section = null;
+  let catalog = null;
+  for (const line of readFileSync(new URL('../../pnpm-workspace.yaml', import.meta.url), 'utf-8').split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      section = line.startsWith('catalogs:') ? 'named' : line.startsWith('catalog:') ? 'default' : null;
+      catalog = section === 'default' ? 'default' : null;
+      continue;
+    }
+    const m = /^\s*('[^']*'|"[^"]*"|[^:]+):\s*(.*)$/.exec(line);
+    if (!section || !m) continue;
+    if (section === 'named' && indent === 2) { catalog = unquote(m[1]); continue; }
+    if (catalog === wanted && unquote(m[1]) === name) return unquote(m[2].trim());
+  }
+  throw new Error(`${name}: ${range} is not in pnpm-workspace.yaml`);
+}
+
+
 assert.equal(pkg.type, 'module', 'package must be ESM-only');
 assert.equal(pkg.sideEffects, false, 'package must declare sideEffects: false for tree-shaking');
 assert.equal(typeof pkg.dependencies, 'undefined', 'package must not have runtime deps — everything is peer');
@@ -213,7 +237,7 @@ OK('package.json — ESM-only, sideEffects:false, no runtime deps');
 // through mongokit's `defineModels` / `ModelBlueprint` (STANDARDIZATION-PLAN
 // §5), which ships in 3.30. Parse the range floor instead of string-matching a
 // specific version so legitimate floor bumps don't break the smoke test.
-const mongokitPeer = pkg.peerDependencies?.['@classytic/mongokit'] ?? '';
+const mongokitPeer = resolveRange('@classytic/mongokit', pkg.peerDependencies?.['@classytic/mongokit']);
 const mongokitFloor = mongokitPeer.match(/>=\s*(\d+)\.(\d+)\.(\d+)/);
 assert.ok(
   mongokitFloor && (Number(mongokitFloor[1]) > 3 || (Number(mongokitFloor[1]) === 3 && Number(mongokitFloor[2]) >= 30)),
@@ -222,7 +246,8 @@ assert.ok(
 OK(`package.json — @classytic/mongokit peer dep ${mongokitPeer} (floor >=3.30.0, defineModels)`);
 
 // Zod peer is >=4.0.0
-assert.ok(pkg.peerDependencies?.zod?.includes('4'), `zod peer must be >=4, got: ${pkg.peerDependencies?.zod}`);
+const zodPeer = resolveRange('zod', pkg.peerDependencies?.zod);
+assert.ok(zodPeer.includes('4'), `zod peer must be >=4, got: ${zodPeer}`);
 OK('package.json — zod peer dep >=4.0.0');
 
 // ── Publishing hygiene: runtime and declaration budgets ───────
@@ -241,8 +266,9 @@ const declarationBytes = sizeOf(files.filter((file) => file.endsWith('.d.mts')))
 // declarations also carry the `resumableChunkSize` memory/throughput docblock. Then +10 KB runtime / +6 KB
 // declarations: the storage-resilience chunk (timeout, deadline, circuit breaker, `withStorageResilience`, the
 // `media.storage.unavailable` 503) shared by the root and `./providers/gcs`.
-const RUNTIME_BUDGET = 450_102;
-const DECLARATION_BUDGET = 268_244;
+// Then +8 KB runtime, +5 KB declarations: S3 multipart streaming for a stream of unknown length and `listPage` (types and docblocks) on the three providers.
+const RUNTIME_BUDGET = 458_368;
+const DECLARATION_BUDGET = 273_087;
 assert.ok(runtimeBytes <= RUNTIME_BUDGET, `dist runtime size ${runtimeBytes} exceeds ${RUNTIME_BUDGET} B budget`);
 assert.ok(
   declarationBytes <= DECLARATION_BUDGET,

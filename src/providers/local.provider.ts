@@ -22,8 +22,17 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import type { StorageDriver, WriteResult, FileStat, PresignedUploadResult } from '../types/storage.js';
+import type {
+  StorageDriver,
+  WriteResult,
+  FileStat,
+  PresignedUploadResult,
+  ListPage,
+  ListPageObject,
+  ListPageOptions,
+} from '../types/storage.js';
 import { getMimeType } from '../utils/mime';
+import { resolveListPageLimit } from '../utils/list-page.js';
 import { createUrlSigner, type UrlSigner } from '../signing/index.js';
 import { MEDIA_ERROR_CODES, mediaError } from '../errors.js';
 
@@ -376,6 +385,63 @@ export class LocalProvider implements StorageDriver {
         yield key;
       }
     }
+  }
+
+  /**
+   * One page of keys starting with `prefix`, sorted. With delimiter `/` one directory level
+   * (files as objects, directories as prefixes ending in `/`); without one, every file below.
+   * The cursor is the last key returned; the next page starts after it.
+   */
+  async listPage(prefix: string, options?: ListPageOptions): Promise<ListPage> {
+    const limit = resolveListPageLimit(options);
+    const delimiter = options?.delimiter || undefined;
+    if (delimiter !== undefined && delimiter !== '/') {
+      throw mediaError(
+        400,
+        MEDIA_ERROR_CODES.STORAGE_LIST_INVALID,
+        `LocalProvider listPage only groups by '/', got delimiter '${delimiter}'`,
+      );
+    }
+    const keyPrefix = prefix.replace(/\\/g, '/');
+    // The directory holding every match: the prefix up to its last '/' (a/b/c -> a/b/).
+    const dirPath = this.resolvePath(keyPrefix.slice(0, keyPrefix.lastIndexOf('/') + 1) || '.');
+
+    let dirents: import('node:fs').Dirent[];
+    try {
+      dirents = await fs.readdir(dirPath, { withFileTypes: true, recursive: !delimiter });
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { objects: [], prefixes: [] };
+      throw err;
+    }
+
+    const after = options?.cursor;
+    const entries: Array<{ key: string; folder: boolean }> = [];
+    for (const dirent of dirents) {
+      const folder = dirent.isDirectory();
+      if (!folder && !dirent.isFile()) continue;
+      if (folder && !delimiter) continue;
+      const fullPath = path.join(dirent.parentPath, dirent.name);
+      const key = path.relative(this.basePath, fullPath).replace(/\\/g, '/') + (folder ? '/' : '');
+      if (!key.startsWith(keyPrefix) || (after !== undefined && key <= after)) continue;
+      entries.push({ key, folder });
+    }
+    entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+    const page = entries.slice(0, limit);
+    const objects: ListPageObject[] = [];
+    const prefixes: string[] = [];
+    for (const entry of page) {
+      if (entry.folder) {
+        prefixes.push(entry.key);
+        continue;
+      }
+      const stat = await fs.stat(this.resolvePath(entry.key)).catch(() => null);
+      if (!stat) continue; // removed since readdir
+      objects.push({ key: entry.key, size: stat.size, lastModified: stat.mtime });
+    }
+
+    const last = page[page.length - 1];
+    return entries.length > limit && last ? { objects, prefixes, cursor: last.key } : { objects, prefixes };
   }
 
   /**

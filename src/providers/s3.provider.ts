@@ -26,9 +26,13 @@ import type {
   SignedPartResult,
   CompletedPart,
   SignedReadOptions,
+  ListPage,
+  ListPageObject,
+  ListPageOptions,
 } from '../types/storage.js';
 import { MEDIA_ERROR_CODES, mediaError } from '../errors.js';
 import { withRetry, type RetryOptions } from '../utils/retry';
+import { resolveListPageLimit } from '../utils/list-page.js';
 
 export type { StorageDriver, StorageWriteOptions, WriteResult, FileStat } from '../types/storage.js';
 
@@ -63,7 +67,17 @@ export interface S3ProviderConfig {
   acl?: 'private' | 'public-read' | 'authenticated-read';
   /** Force path style (for S3-compatible services) */
   forcePathStyle?: boolean;
+  /**
+   * Part size for stream writes (bytes, default 8 MiB, at least 5 MiB: the S3 minimum). A stream is read one part at a
+   * time: one that ends inside the first part is one PutObject, a longer one a multipart upload. Each upload holds
+   * one part in memory.
+   */
+  partSize?: number;
 }
+
+/** Default and minimum part size of a stream write (S3 refuses parts under 5 MiB, the last one excepted). */
+export const DEFAULT_S3_PART_SIZE = 8 * 1024 * 1024;
+export const MIN_S3_PART_SIZE = 5 * 1024 * 1024;
 
 /**
  * AWS S3 Storage Driver
@@ -89,6 +103,13 @@ export class S3Provider implements StorageDriver {
       }
       this.client = config.client;
       this.sdkAvailable = true;
+    }
+    if (config.partSize !== undefined && !(Number.isInteger(config.partSize) && config.partSize >= MIN_S3_PART_SIZE)) {
+      throw mediaError(
+        500,
+        MEDIA_ERROR_CODES.STORAGE_CONFIG_INVALID,
+        `S3Provider: partSize must be an integer >= ${MIN_S3_PART_SIZE} (5 MiB)`,
+      );
     }
     this.config = {
       acl: undefined,
@@ -144,11 +165,12 @@ export class S3Provider implements StorageDriver {
    * Write data to S3 with automatic retry on transient failures.
    * Accepts Buffer or ReadableStream. The key is provided by the caller.
    *
-   * Retry applies only to Buffer bodies — a Buffer is re-readable, so the
-   * PutObjectCommand is rebuilt fresh inside the retry closure per attempt.
-   * Stream bodies are single-shot: after a failed attempt the stream is
-   * (partially) consumed, and re-sending it would upload truncated/empty
-   * data, so streams get exactly one attempt.
+   * A Buffer is one PutObject, retried (it is re-readable). A stream is read
+   * one part at a time (`partSize`, default 8 MiB), so its length need not be
+   * known: a stream that ends inside the first part becomes one PutObject of
+   * that Buffer; a longer one a multipart upload whose parts are Buffers, each
+   * retried on its own; any failure aborts the upload (no partial object).
+   * The source stream is never re-read.
    *
    * `options.acl` sets a per-object ACL (e.g. 'private' for
    * `visibility: 'private'` uploads), overriding the provider-level `acl`
@@ -166,38 +188,127 @@ export class S3Provider implements StorageDriver {
     const client = await this.getClient();
 
     const effectiveAcl = options?.acl ?? this.config.acl;
-    const buildCommand = () =>
-      new PutObjectCommand({
-        Bucket: this.config.bucket,
-        Key: key,
-        Body: data as PutObjectCommandInput['Body'],
-        ContentType: contentType,
-        ...(effectiveAcl && { ACL: effectiveAcl }),
-      });
+    const put = (body: Buffer) =>
+      withRetry(
+        () =>
+          client.send(
+            new PutObjectCommand({
+              Bucket: this.config.bucket,
+              Key: key,
+              Body: body as PutObjectCommandInput['Body'],
+              ContentType: contentType,
+              ...(effectiveAcl && { ACL: effectiveAcl }),
+            }),
+          ),
+        this.getRetryOptions(),
+      );
 
-    if (Buffer.isBuffer(data)) {
-      await withRetry(() => client.send(buildCommand()), this.getRetryOptions());
-    } else {
-      await client.send(buildCommand());
-    }
-
-    const url = this.getPublicUrl(key);
-
-    // Determine size: if Buffer we know it, otherwise stat after write
+    // A stream of unknown length cannot be one PutObject (the SDK needs its length for the signature and
+    // checksum): it goes one part at a time.
     let size: number;
     if (Buffer.isBuffer(data)) {
+      await put(data);
       size = data.length;
     } else {
-      const stat = await this.stat(key);
-      size = stat.size;
+      size = await this.writeStream(key, data, contentType, effectiveAcl, put);
     }
 
     return {
       key,
-      url,
+      url: this.getPublicUrl(key),
       size,
       metadata: { bucket: this.config.bucket },
     };
+  }
+
+  /** A stream, part by part: under one part = one PutObject, else a multipart upload (aborted on any failure). */
+  private async writeStream(
+    key: string,
+    data: NodeJS.ReadableStream,
+    contentType: string,
+    acl: S3ProviderConfig['acl'],
+    put: (body: Buffer) => Promise<unknown>,
+  ): Promise<number> {
+    const {
+      CreateMultipartUploadCommand,
+      UploadPartCommand,
+      CompleteMultipartUploadCommand,
+      AbortMultipartUploadCommand,
+    } = await import('@aws-sdk/client-s3');
+    const client = await this.getClient();
+    const partSize = this.config.partSize ?? DEFAULT_S3_PART_SIZE;
+    const bucket = this.config.bucket;
+    let held: Buffer[] = [];
+    let heldBytes = 0;
+    let total = 0;
+    let uploadId: string | undefined;
+    const parts: Array<{ ETag?: string; PartNumber: number }> = [];
+
+    const flush = async (body: Buffer) => {
+      if (!uploadId) {
+        const created = await withRetry(
+          () =>
+            client.send(
+              new CreateMultipartUploadCommand({
+                Bucket: bucket,
+                Key: key,
+                ContentType: contentType,
+                ...(acl && { ACL: acl }),
+              }),
+            ),
+          this.getRetryOptions(),
+        );
+        uploadId = created.UploadId;
+      }
+      const PartNumber = parts.length + 1;
+      const r = await withRetry(
+        () =>
+          client.send(new UploadPartCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumber, Body: body })),
+        this.getRetryOptions(),
+      );
+      parts.push({ ETag: r.ETag, PartNumber });
+    };
+
+    try {
+      for await (const chunk of data as AsyncIterable<Buffer | string>) {
+        const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        held.push(b);
+        heldBytes += b.length;
+        total += b.length;
+        while (heldBytes >= partSize) {
+          const all = Buffer.concat(held);
+          const rest = all.subarray(partSize);
+          await flush(all.subarray(0, partSize));
+          held = [rest];
+          heldBytes = rest.length;
+        }
+      }
+      const rest = Buffer.concat(held);
+      if (!uploadId) {
+        await put(rest); // the whole stream fit in one part
+        return total;
+      }
+      if (rest.length) await flush(rest);
+      await withRetry(
+        () =>
+          client.send(
+            new CompleteMultipartUploadCommand({
+              Bucket: bucket,
+              Key: key,
+              UploadId: uploadId,
+              MultipartUpload: { Parts: parts },
+            }),
+          ),
+        this.getRetryOptions(),
+      );
+      return total;
+    } catch (err) {
+      if (uploadId)
+        await client
+          .send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }))
+          .catch(() => undefined);
+      throw err;
+    }
   }
 
   /**
@@ -326,6 +437,42 @@ export class S3Provider implements StorageDriver {
 
       continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
     } while (continuationToken);
+  }
+
+  /**
+   * One `ListObjectsV2` page: objects with size, modified, etag and storage class,
+   * plus common prefixes when a delimiter is given.
+   */
+  async listPage(prefix: string, options?: ListPageOptions): Promise<ListPage> {
+    const limit = resolveListPageLimit(options);
+    const { ListObjectsV2Command } = await import('@aws-sdk/client-s3');
+    const client = await this.getClient();
+
+    const command = new ListObjectsV2Command({
+      Bucket: this.config.bucket,
+      Prefix: prefix,
+      MaxKeys: limit,
+      ...(options?.delimiter ? { Delimiter: options.delimiter } : {}),
+      ...(options?.cursor ? { ContinuationToken: options.cursor } : {}),
+    });
+
+    const response = await withRetry(() => client.send(command), this.getRetryOptions());
+
+    const objects: ListPageObject[] = [];
+    for (const object of response.Contents ?? []) {
+      if (!object.Key) continue;
+      objects.push({
+        key: object.Key,
+        size: object.Size ?? 0,
+        ...(object.LastModified ? { lastModified: object.LastModified } : {}),
+        ...(object.ETag ? { etag: object.ETag } : {}),
+        ...(object.StorageClass ? { storageClass: String(object.StorageClass) } : {}),
+      });
+    }
+    const prefixes = (response.CommonPrefixes ?? []).flatMap((p) => (p.Prefix ? [p.Prefix] : []));
+    const cursor = response.IsTruncated !== false ? response.NextContinuationToken : undefined;
+
+    return cursor ? { objects, prefixes, cursor } : { objects, prefixes };
   }
 
   /**

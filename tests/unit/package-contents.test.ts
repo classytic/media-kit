@@ -9,6 +9,44 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
+/** The catalogs in `pnpm-workspace.yaml`, keyed `default` for `catalog:`; the fleet block writes one entry per line. */
+function readCatalogs(): Map<string, Map<string, string>> {
+  const yaml = readFileSync(join(__dirname, '../../pnpm-workspace.yaml'), 'utf-8');
+  const catalogs = new Map<string, Map<string, string>>();
+  const unquote = (s: string) => s.trim().replace(/^'(.*)'$/, '$1');
+  let section: 'catalog' | 'catalogs' | null = null;
+  let current: Map<string, string> | undefined;
+  for (const line of yaml.split(/\r?\n/)) {
+    const top = /^(\S[^:]*):/.exec(line);
+    if (top) {
+      section = top[1] === 'catalog' || top[1] === 'catalogs' ? top[1] : null;
+      current = section === 'catalog' ? new Map() : undefined;
+      if (current) catalogs.set('default', current);
+      continue;
+    }
+    if (section === 'catalogs') {
+      const named = /^ {2}(\S[^:]*):\s*$/.exec(line);
+      if (named) {
+        current = new Map();
+        catalogs.set(unquote(named[1]!), current);
+        continue;
+      }
+    }
+    const entry = /^ +('[^']+'|[^\s:]+):\s*(.+)$/.exec(line);
+    if (current && entry) current.set(unquote(entry[1]!), unquote(entry[2]!));
+  }
+  return catalogs;
+}
+
+/** A dependency spec as `pnpm publish` writes it: `catalog:` / `catalog:<name>` resolved, anything else as is. */
+function publishedRange(spec: string, name: string): string {
+  if (!spec.startsWith('catalog:')) return spec;
+  const catalog = spec.slice('catalog:'.length) || 'default';
+  const range = readCatalogs().get(catalog)?.get(name);
+  if (range === undefined) throw new Error(`${name}: ${spec} has no entry in pnpm-workspace.yaml`);
+  return range;
+}
+
 describe('Package Contents', () => {
   it('should only include dist/ and README.md in npm package', () => {
     const packageJson = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf-8'));
@@ -49,29 +87,13 @@ describe('Package Contents', () => {
     expect(peerDepsMeta['mongoose']).toBeUndefined();
     expect(peerDepsMeta['@classytic/mongokit']).toBeUndefined();
 
-    // mongokit >=3.46.0 — the ecosystem head this package is built and tested
-    // against. The technical MINIMUM is still 3.30 (that is where `defineModels`
-    // / `ModelBlueprint` shipped, and an earlier mongokit crashes with
-    // `defineModels is not exported`); the floor was raised past it deliberately
-    // at the pre-publish pass, because a floor nobody verifies is a
-    // compatibility promise nobody can keep. Lower it only alongside a run
-    // against that older mongokit.
-    expect(peerDeps['@classytic/mongokit']).toBe('>=3.46.0');
-    // primitives floor tracks the ecosystem head: `InProcessMediaBus` is a
-    // thin subclass of the shared `InProcessEventBus` from
-    // `@classytic/primitives/event-infra` (0.14+), and 0.14's `/events`
-    // `EventTransport.subscribe?` relaxation lets the re-exported transport
-    // type accept publish-only transports. 0.15 is additive
-    // (`propagateHandlerErrors`, money scalar helpers).
-    // Floor raised to the tested head (0.23.0) for the same reason as mongokit;
-    // the additive features named above still land far below it.
-    expect(peerDeps['@classytic/primitives']).toBe('>=0.38.0');
-    // repo-core >=0.24.0 — this one is FORCED, not a preference. `defineMedia`
-    // calls `assertNoLegacyTenantKeys` from `@classytic/repo-core/tenant`, which
-    // first ships in 0.24.0. A lower floor resolves fine and then fails at
-    // RUNTIME on a missing export, which tsc cannot see — so the floor is the
-    // only thing standing between a consumer and that crash.
-    expect(peerDeps['@classytic/repo-core']).toBe('>=0.38.0');
+    // A kernel peer's published floor is the version this package is built and tested against
+    // (its devDependency): a floor nobody runs is a promise nobody keeps. Technical minimums sit
+    // below it (mongokit 3.30 `defineModels`, repo-core 0.24 `assertNoLegacyTenantKeys`).
+    for (const name of ['@classytic/mongokit', '@classytic/primitives', '@classytic/repo-core']) {
+      const tested = publishedRange(packageJson.devDependencies[name]!, name);
+      expect(publishedRange(peerDeps[name]!, name)).toBe(`>=${tested}`);
+    }
   });
 
   it('should have no runtime dependencies (all are peer)', () => {

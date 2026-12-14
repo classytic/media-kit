@@ -10,14 +10,14 @@ import type { AddressInfo } from 'node:net';
 
 const QUANTUM = 256 * 1024;
 
-export interface FakeObject {
+interface FakeObject {
   data: Buffer;
   contentType: string;
   generation: number;
   publicRead: boolean;
 }
 
-export interface RecordedRequest {
+interface RecordedRequest {
   method: string;
   path: string;
   query: Record<string, string>;

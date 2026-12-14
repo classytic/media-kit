@@ -1,6 +1,6 @@
 {
   "name": "@classytic/media-kit",
-  "version": "3.18.0",
+  "version": "3.18.1",
   "description": "Engine-factory media management for Mongoose and Arc — arc-compatible events, dynamic multi-tenancy, pluggable storage drivers, smart pagination, image processing",
   "type": "module",
   "sideEffects": false,
@@ -107,7 +107,7 @@
     "test:integration": "vitest run --project integration",
     "test:e2e": "vitest run --project e2e",
     "test:all": "vitest run",
-    "test:smoke": "npm run build && node tests/smoke/dist-exports.mjs",
+    "test:smoke": "pnpm run build && node tests/smoke/dist-exports.mjs",
     "test:bench": "vitest bench --run",
     "test:watch": "vitest --project unit --project integration",
     "test:cleanup": "npx tsx tests/cleanup-s3-test-files.ts",
@@ -116,14 +116,18 @@
     "lint:fix": "biome check src/ --write",
     "check": "biome ci src/ --diagnostic-level=error",
     "check:skills": "node scripts/check-skills.mjs",
-    "prepublishOnly": "npm run check && npm run build && npm run check:skills && npm run typecheck && npm run test && npm run test:smoke",
-    "publish:dry": "npm publish --dry-run --access public",
-    "publish:npm": "npm publish --access public",
-    "release": "npm run build && npm run test && npm run typecheck && npm publish --access public",
-    "release:patch": "npm version patch && npm run release",
-    "release:minor": "npm version minor && npm run release",
-    "release:major": "npm version major && npm run release",
-    "push": "classytic-push"
+    "prepublishOnly": "pnpm run check && pnpm run build && pnpm run check:skills && pnpm run typecheck && pnpm run test && pnpm run test:smoke && pnpm run typecheck:dist && pnpm run lint:package",
+    "publish:dry": "pnpm publish --dry-run --access public",
+    "publish:npm": "pnpm publish --access public",
+    "release": "pnpm run build && pnpm run test && pnpm run typecheck && pnpm publish --access public",
+    "release:patch": "npm version patch && pnpm run release",
+    "release:minor": "npm version minor && pnpm run release",
+    "release:major": "npm version major && pnpm run release",
+    "push": "classytic-push",
+    "changeset": "changeset",
+    "lint:package": "publint --strict --pack pnpm && pnpm pack --out node_modules/.cache/lint-package.tgz && attw node_modules/.cache/lint-package.tgz --profile esm-only",
+    "lint:dependencies": "knip && knip --production",
+    "typecheck:dist": "node tests/dist-check/run.mjs"
   },
   "keywords": [
     "media",
@@ -161,16 +165,16 @@
     "url": "https://github.com/classytic/media-kit/issues"
   },
   "peerDependencies": {
-    "@aws-sdk/client-s3": ">=3.1178.0",
+    "@aws-sdk/client-s3": "catalog:peer",
     "@aws-sdk/s3-request-presigner": ">=3.1178.0",
-    "@classytic/mongokit": ">=3.46.0",
-    "@classytic/primitives": ">=0.40.0",
-    "@classytic/repo-core": ">=0.40.0",
+    "@classytic/mongokit": "catalog:peer",
+    "@classytic/primitives": "catalog:peer",
+    "@classytic/repo-core": "catalog:peer",
     "@google-cloud/storage": ">=9.0.0",
     "mime-types": ">=3.0.2",
-    "mongoose": ">=9.13.1",
+    "mongoose": "catalog:peer",
     "sharp": ">=0.35.5",
-    "zod": ">=4.6.7"
+    "zod": "catalog:peer"
   },
   "peerDependenciesMeta": {
     "sharp": {
@@ -190,28 +194,33 @@
     }
   },
   "devDependencies": {
-    "@arethetypeswrong/core": ">=0.18.2",
-    "@aws-sdk/client-s3": "^3.1178.0",
-    "@aws-sdk/s3-request-presigner": "^3.1178.0",
-    "@biomejs/biome": "^2.6.6",
-    "@classytic/dev-tools": ">=0.2.1",
-    "@classytic/mongokit": ">=3.46.0",
-    "@classytic/primitives": ">=0.40.0",
-    "@classytic/repo-core": ">=0.40.0",
+    "@arethetypeswrong/cli": "catalog:",
+    "@arethetypeswrong/core": "catalog:",
+    "@aws-sdk/client-s3": "catalog:",
+    "@aws-sdk/s3-request-presigner": "catalog:",
+    "@biomejs/biome": "catalog:",
+    "@changesets/cli": "catalog:",
+    "@classytic/dev-tools": "catalog:fleet",
+    "@classytic/mongokit": "catalog:fleet",
+    "@classytic/primitives": "catalog:fleet",
+    "@classytic/repo-core": "catalog:fleet",
     "@google-cloud/storage": "^9.0.0",
     "@types/mime-types": ">=3.0.1",
-    "@types/node": ">=22.0.0",
-    "@vitest/coverage-v8": ">=4.1.0",
-    "dotenv": ">=17.3.1",
-    "mongodb-memory-server": ">=12.0.0",
-    "mongoose": "^9.13.1",
-    "publint": ">=0.3.18",
-    "sharp": "^0.35.5",
-    "tsdown": "^0.23.7",
-    "tsx": ">=4.20.0",
-    "typescript": ">=5.0.0",
-    "vitest": ">=4.1.0",
-    "zod": "^4.6.7"
+    "@types/node": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "dotenv": "catalog:",
+    "knip": "catalog:",
+    "mime-types": "catalog:",
+    "mongodb-memory-server": "catalog:",
+    "mongoose": "catalog:",
+    "publint": "catalog:",
+    "sharp": "catalog:",
+    "tsdown": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:",
+    "zod": "catalog:"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -223,5 +232,6 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "packageManager": "pnpm@12.28.0"
 }

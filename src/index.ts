@@ -167,6 +167,9 @@ export type {
   FileStat,
   PresignedUploadResult,
   SignedReadOptions,
+  ListPage,
+  ListPageObject,
+  ListPageOptions,
 } from './types/storage.js';
 
 // ── Types — Processing ───────────────────────────────────────
@@ -261,6 +264,8 @@ export type { HttpError } from '@classytic/repo-core/errors';
 // media-kit's wire error codes (typed `HttpError` refusals carry one on `code`).
 export { MEDIA_ERROR_CODES } from './errors.js';
 export type { MediaErrorCode } from './errors.js';
+// The 503 refusals an upload or URL import throws when the upload queue sheds or a slot never frees.
+export { SemaphoreAcquireError, SemaphoreOverloadError } from './utils/semaphore.js';
 // Storage resilience: timeout, deadline, bounded retries and a circuit breaker for any driver (GCSProvider has it built in).
 export {
   CircuitBreaker,

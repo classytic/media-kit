@@ -99,6 +99,8 @@ export const MEDIA_ERROR_CODES = {
    * driver's circuit breaker is open after repeated failures. `retryAfter` (seconds) is set on the error.
    */
   STORAGE_UNAVAILABLE: 'media.storage.unavailable',
+  /** HTTP 400: `listPage` options out of range (`limit` not an integer 1..1000, or a delimiter the driver cannot group by). */
+  STORAGE_LIST_INVALID: 'media.storage.list_invalid',
 
   // Serve route (AssetTransform)
   SERVE_FORBIDDEN: 'media.serve.forbidden',

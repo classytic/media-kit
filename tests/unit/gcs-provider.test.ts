@@ -7,7 +7,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { OAuth2Client } from 'google-auth-library';
+import { OAuth2Client } from '../helpers/google-auth.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GCSProvider } from '../../src/providers/gcs.provider.js';
 import { type FakeGcs, startFakeGcs } from '../helpers/fake-gcs-server.js';

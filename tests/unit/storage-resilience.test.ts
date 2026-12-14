@@ -5,7 +5,7 @@
  * per operation, a circuit breaker, and a typed 503 `media.storage.unavailable` with `retryAfter`.
  */
 import { createServer, type Server, type Socket } from 'node:net';
-import { OAuth2Client } from 'google-auth-library';
+import { OAuth2Client } from '../helpers/google-auth.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_ERROR_CODES } from '../../src/errors.js';
 import { GCSProvider } from '../../src/providers/gcs.provider.js';

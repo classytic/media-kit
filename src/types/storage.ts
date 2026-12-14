@@ -34,6 +34,39 @@ export interface FileStat {
   metadata?: Record<string, string>;
 }
 
+/** Options for `StorageDriver.listPage`. */
+export interface ListPageOptions {
+  /**
+   * Group keys that contain this string after the prefix into `prefixes` ("folders").
+   * Absent: every key under the prefix, recursively.
+   */
+  delimiter?: string;
+  /** Entries (objects plus prefixes) per page. Default 100, 1..1000. */
+  limit?: number;
+  /** Opaque `cursor` from the previous page. */
+  cursor?: string;
+}
+
+/** One object in a `ListPage`. */
+export interface ListPageObject {
+  key: string;
+  /** Size in bytes */
+  size: number;
+  lastModified?: Date;
+  etag?: string;
+  /** Provider storage class (S3 `STANDARD`, GCS `NEARLINE`, ...). Absent when the provider has none. */
+  storageClass?: string;
+}
+
+/** One page of `StorageDriver.listPage`. */
+export interface ListPage {
+  objects: ListPageObject[];
+  /** Common prefixes ("folders"), each ending in the delimiter. Empty without a delimiter. */
+  prefixes: string[];
+  /** Pass back as `options.cursor` for the next page. Absent: this is the last page. */
+  cursor?: string;
+}
+
 /**
  * Result from a presigned upload URL generation
  */
@@ -130,6 +163,12 @@ export interface StorageDriver {
 
   /** List files under a prefix (async generator for memory efficiency) */
   list?(prefix: string): AsyncIterable<string>;
+
+  /**
+   * One page of objects under a prefix, with size, modified time, etag and storage class,
+   * plus common prefixes when `options.delimiter` is set. For storage browsers: no HEAD per object.
+   */
+  listPage?(prefix: string, options?: ListPageOptions): Promise<ListPage>;
 
   /** Copy a file to a new location within the same bucket */
   copy?(source: string, destination: string): Promise<WriteResult>;
